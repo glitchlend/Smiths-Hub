@@ -1202,7 +1202,7 @@ local spots = {
     [29] = Vector3.new(1510.84692, 3.37085295, 2729.89893),
     [30] = Vector3.new(2415.57104, 9.49590588, 137.707062),
 }
-local dropoff = Vector3.new(-2327, 18, -361)
+local dropoff = Vector3.new(-2351.79077, 21.9523678, -370.408142)
 
 local delivered = {}
 local entries = {}
