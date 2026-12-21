@@ -1591,14 +1591,28 @@ local function deliveryStep(now)
     end
 
     if job.phase=="seat" then
-        if not hum.SeatPart and now<job.deadline then
-            job.due=now+0.05
-            return
+        local seat = hum.SeatPart
+        if not seat and job.seat.Occupant == hum then seat = job.seat end
+
+        local car = job.car
+        if seat and not seat:IsDescendantOf(car) then
+            local props = seat:FindFirstAncestor("Props")
+            if props and props.Parent and props.Parent.Name == "Christmas 2026" then
+                car = seat:FindFirstAncestor(tostring(job.id))
+            else
+                car = findVehicle() or seat:FindFirstAncestorOfClass("Model")
+            end
         end
-        if hum.SeatPart~=job.seat or not job.seat:IsDescendantOf(job.car)
-            or not job.car:IsDescendantOf(WS) then
-            return stopDelivery("Could not confirm the correct driver seat. Marker kept.",GOLD)
+
+        if not seat or not car or not car:IsA("Model")
+            or car == job.character or not car:IsDescendantOf(WS) then
+            if now < job.deadline + 2 then
+                job.due = now + 0.05
+                return
+            end
+            return stopDelivery(seat and "Delivery car not found." or "No seat detected after Deliver.", GOLD)
         end
+        job.car, job.seat = car, seat
         job.phase="confirm"
         job.depart=now+C.DropoffDelay
         job.deadline=job.depart+4
