@@ -1489,6 +1489,34 @@ local function travel(model,point)
     model:PivotTo(CFrame.new(point)*model:GetPivot().Rotation)
 end
 
+-- Christmas delivery notifications. Snapshot matching messages before drop-off
+-- so a popup left over from an earlier delivery cannot extend the wait.
+local function newDeliveryNotice(job)
+    local notifications=PG:FindFirstChild("Notifications")
+    local panel=notifications and notifications:FindFirstChild("Panel")
+    local content=panel and panel:FindFirstChild("Content")
+    local stack=content and content:FindFirstChild("Stack")
+    local previous=job.notices
+    local current={}
+    local fresh=false
+    if stack then
+        for _,item in ipairs(stack:GetChildren()) do
+            local msg=item.Name=="Notification" and item:FindFirstChild("Message")
+            if msg and (msg:IsA("TextLabel") or msg:IsA("TextButton") or msg:IsA("TextBox")) then
+                local text=msg.ContentText or msg.Text
+                local plain=text:gsub("<[^>]*>",""):lower()
+                local n,total=plain:match("^%s*vehicle%s+delivered%s*%(%s*(%d+)%s*/%s*(%d+)%s*%)%s*$")
+                if tonumber(n)==job.before+1 and tonumber(total)==#spots then
+                    current[msg]=true
+                    if previous and not previous[msg] then fresh=true end
+                end
+            end
+        end
+    end
+    job.notices=current
+    return fresh
+end
+
 -- One cancellable pass. Each stage runs on Heartbeat and has its own
 -- deadline. The counter is read from the game and never written here.
 local function deliveryStep(now)
@@ -1510,14 +1538,26 @@ local function deliveryStep(now)
                 return stopDelivery("Unexpected change in the counter. No vehicle ID assigned.",GOLD)
             end
             job.before=count
+            job.notices=nil
             job.phase="cooldown"
             job.due=job.depart
+            job.deadline=math.max(job.depart,now)+4
             status(string.format("Vehicle %02d delivered. %d remaining.",job.id,#spots-count),MINT)
             if count==#spots then stopDelivery("All 30 deliveries confirmed.",MINT) end
             refreshProgress(now)
-        elseif now>=job.deadline then
-            stopDelivery("Delivery unconfirmed. The marker is still available.",GOLD)
         else
+            -- A fresh popup gives the counter time to catch up, once per car.
+            -- Only CollectedText advancing by one can clear the marker.
+            if not job.receipt and newDeliveryNotice(job) then
+                job.receipt=true
+                job.notices=nil
+                job.deadline=math.max(job.deadline,now+3)
+                status(string.format("Delivered (%d/%d)   •   Waiting for counter",job.before+1,#spots),GOLD)
+            end
+            if now>=job.deadline then
+                return stopDelivery(job.receipt and "Delivery shown, but counter did not update. Marker kept."
+                    or "Delivery unconfirmed. The marker is still available.",GOLD)
+            end
             job.due=now+0.1
         end
         return
@@ -1615,7 +1655,9 @@ local function deliveryStep(now)
         job.car, job.seat = car, seat
         job.phase="confirm"
         job.depart=now+C.DropoffDelay
-        job.deadline=job.depart+4
+        job.deadline=now+15
+        job.receipt,job.notices=false,nil
+        newDeliveryNotice(job)
         job.due=now
         status(string.format("Vehicle %02d   •   Waiting for delivery confirmation",job.id),GOLD)
         travel(job.car,dropoff)
