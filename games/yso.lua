@@ -1,2116 +1,1143 @@
-
--- SMITH'S HUB V15.4
--- github.com/glitchlend/Smiths-Hub
--- Movement: Acceleration + Gear Speed
--- Auto Farm: ESP + Auto Claw + Auto Collect (visible + saved)
--- Animated 3-second welcome screen
--- Claw-close confirmation + 2-second collection cooldown
-
-local Players = game:GetService("Players")
+-- Smith's Hub  |  YSO Christmas 2026  |  Studio client
+-- UI and A-Chassis settings adapted from games/yso.lua V15.4 (974fc9b).
+-- In a Studio Play test of your place, switch to Client and run this entire
+-- file in the Command Bar. No installation or server script. Right Shift toggles.
+-- Movement uses the shared A-Chassis Tune of the car you are driving.
+-- Auto Farm needs the Christmas 2026 models and the real EventQuest counter.
+-- Start on foot. Earlier delivery IDs can be entered as 19, 21 or 1-4, 6.
+-- X unloads the session. The delivery checks run inside Studio TestService only.
+local RunService = game:GetService("RunService")
+assert(RunService:IsStudio() and RunService:IsRunning() and RunService:IsClient(),
+    "Start Play and use the Studio client Command Bar.")
+local Tests = game:GetService("TestService")
+assert(Tests.Enabled, "Run in a Studio Play test with TestService available.")
+local PGService = game:GetService("Players")
+local player = assert(PGService.LocalPlayer, "Wait for the Studio test player.")
+local playerGui = player:WaitForChild("PlayerGui")
 local UIS = game:GetService("UserInputService")
-local RS = game:GetService("RunService")
-local TS = game:GetService("TweenService")
-local WS = game:GetService("Workspace")
-local CP = game:GetService("ContentProvider")
-local VIM = game:GetService("VirtualInputManager")
+local Http = game:GetService("HttpService")
+local LOGO_URL = "https://raw.githubusercontent.com/glitchlend/Smiths-Hub/main/assets/logo.png"
+local GUI_NAME, VERSION = "SmithsHubYSOStudio", "V16.0"
+local WIDTH, HEIGHT, WELCOME_SECONDS = 660,350,3
+local TOTAL = 30
+local C = {Acceleration=1, GearSpeed=1, ESP=false}
+local delayAtCar, holdTime, waitOnceSeated, delayAtDepot = 2,2,0.5,2
 
-local Player = Players.LocalPlayer
-local PG = Player:WaitForChild("PlayerGui")
-local ENV = (getgenv and getgenv()) or _G
+-- Fixed car locations recorded for this test. The original list is never
+-- edited so a fresh playtest can start cleanly.
+local spots = {
+    [1]  = {-15289.9004, 16.1574993, -8781.375},
+    [2]  = {-624.284973, 7.76176405, 1269.3363},
+    [3]  = {629.408264, 6.89572525, 411.024323},
+    [4]  = {-10032.7451, 218.227203, -5259.75049},
+    [5]  = {-3791.56641, 18.7027092, -3817.8772},
+    [6]  = {-226.619919, 8.17519665, -470.830353},
+    [7]  = {-7725.95752, 277.140625, -3170.05664},
+    [8]  = {-7085.3501, 18.5516376, -4812.98535},
+    [9]  = {-3182.53882, 16.1202984, -1895.5415},
+    [10] = {-3686.63647, 17.3088589, -688.244934},
+    [11] = {-1729.5918, 21.3855362, 417.585938},
+    [12] = {-5023.25342, 15.5390282, -6087.60303},
+    [13] = {-6185.49365, 16.2190819, -1644.88794},
+    [14] = {-3711.21753, 15.5380421, -4998.5127},
+    [15] = {-4088.92896, 16.2429276, -832.619629},
+    [16] = {-3396.30127, 16.1982555, -7895.83545},
+    [17] = {-1488.10327, 8.13986969, 510.884399},
+    [18] = {-3230.35864, 10.7123642, -3454.52466},
+    [19] = {-3075.08252, 18.7366371, 511.661987},
+    [20] = {-2882.63696, 5.41533852, -2719.11011},
+    [21] = {-2311.58179, 11.2631617, -645.567993},
+    [22] = {-1857.35352, 11.8636189, -796.071594},
+    [23] = {-1113.1582, 7.7497921, 1479.99536},
+    [24] = {-808.344055, 7.02757454, -1018.51477},
+    [25] = {191.148804, 8.86740398, 1396.65466},
+    [26] = {708.525574, 9.5045557, -378.599548},
+    [27] = {1338.44482, 3.89918566, 750.476929},
+    [28] = {1845.66675, 3.90445495, 2562.14429},
+    [29] = {1510.84692, 3.37085295, 2729.89893},
+    [30] = {2415.57104, 9.49590588, 137.707062},
+}
+local depot = {-2327, 18, -361}
 
-for _, name in ipairs({
-    "SmithHubV154Unload",
-    "SmithHubV153Unload",
-    "SmithHubV152Unload",
-    "SmithHubV15Unload",
-    "SmithHubV14Unload",
-    "SmithHubV13Unload",
-    "SmithBoostV3Cleanup",
-    "SmithBoostV2Cleanup",
-    "SmithBoostCleanup",
-    "YSOBoostCleanup"
-}) do
-    if type(ENV[name]) == "function" then
-        pcall(ENV[name])
+-- Keep verified pickup IDs separate from the quest total. Compact contiguous
+-- IDs in the editor so even a full run fits. The raw list survives a rerun.
+local function readIDs(s)
+    if type(s)~="string" or #s>256 or s:find("[^%d,%s%-]") then return nil end
+    if s:match("^%s*,") or s:match(",%s*,") or s:match(",%s*$") then return nil end
+    s=s:gsub("%s*%-%s*","-")
+    local ids={}
+    for token in s:gmatch("[^,%s]+") do
+        local a,b=token:match("^(%d+)%-(%d+)$")
+        if not a then
+            if not token:match("^%d+$") then return nil end
+            a,b=token,token
+        end
+        a,b=tonumber(a),tonumber(b)
+        if not a or not b or a<1 or a>b or b>TOTAL then return nil end
+        for i=a,b do ids[i]=true end
     end
+    return ids
+end
+local function writeIDs(ids,compact)
+    local list,i,count={},1,0
+    while i<=TOTAL do
+        if ids[i] then
+            local first=i
+            if compact then
+                while i<TOTAL and ids[i+1] do i=i+1 end
+            end
+            count=count+i-first+1
+            list[#list+1]=i==first and tostring(i) or (first.."-"..i)
+        end
+        i=i+1
+    end
+    local out=table.concat(list,", ")
+    if compact and #out>48 then out=table.concat(list,",") end
+    return out,count
 end
 
-local LOGO_URL =
-    "https://raw.githubusercontent.com/glitchlend/Smiths-Hub/main/assets/logo.png"
+local function parseCounter(text)
+    if type(text) ~= "string" then return nil end
+    local plain = text:gsub("<[^>]*>", ""):lower()
+    local count, total = plain:match("vehicles%s+delivered%s*:%s*(%d+)%s*/%s*(%d+)")
+    count = tonumber(count)
+    if tonumber(total) == TOTAL and count and count <= TOTAL then return count end
+    return nil
+end
+-- Keep integer tenths internally so repeated +/- clicks cannot cause decimal drift.
+local function parseTenths(text)
+    local s = text:lower():gsub("×", "x"):gsub(",", ".")
+    s = s:match("^%s*([%+%-]?%d*%.?%d*)%s*x?%s*$")
+    local number = s and tonumber(s)
+    if not number or number ~= number then return nil end
+    return math.floor(math.clamp(number, 0.1, 20) * 10 + 0.5)
+end
 
-local LOGO_FILE = "SmithsHub_YSO_Logo.png"
-
-local C = {
-    Acceleration = 1,
-    GearSpeed = 1,
-
-    ESP = true,
-    AutoClaw = false,
-    AutoCollect = false,
-
-    ScanRate = 0.55,
-    MergeRadius = 2.5,
-
-    TapLead = 0.010,
-    TapTolerance = 5,
-    CrossingTolerance = 8,
-    TapCooldown = 2,
-    RetrySpeed = 30, -- Pixels per second, independent of FPS.
-    RetryDistance = 35,
-    RetryDuration = 0.05,
-
-    -- Auto Collect waits for the claw/result screen to close, then settles.
-    NextCandyDelay = 2,
-    ClawCloseConfirm = 0.5,
-    TargetRetryDelay = 30
-}
-
-local alive = true
-local connections = {}
-local session = nil
-local vehicleLoad = nil
-local collectionBusy = false
-local collectionGeneration = 0
-local entries = {}
-local entryCounter = 0
-
-local visibleCount = 0
-local savedCount = 0
-
-local currentTarget = nil
-local collectPhase = "idle"
-local collectStarted = 0
-local collectStatus = "Auto Collect: OFF"
-local clawStatus = "Auto Claw: OFF"
-
+local old = playerGui:FindFirstChild(GUI_NAME)
+local marked = {}
+if old and old:GetAttribute("SmithsHubUI") == true then
+    marked = readIDs(old:GetAttribute("CheckedIDs")) or {}
+    local shut = old:FindFirstChild("UnloadStudioUI")
+    if shut and shut:IsA("BindableFunction") then
+        pcall(function() shut:Invoke() end)
+    end
+    old:Destroy()
+end
+local cleaners = {}
+local function onClose(fn) cleaners[#cleaners+1] = fn end
 local BG = Color3.fromRGB(19,19,25)
 local PANEL = Color3.fromRGB(36,36,45)
 local DARK = Color3.fromRGB(27,27,35)
 local WHITE = Color3.fromRGB(245,245,245)
-local GREY = Color3.fromRGB(165,165,175)
+local GREY = Color3.fromRGB(178,178,193)
 local ORANGE = Color3.fromRGB(255,145,35)
 local CYAN = Color3.fromRGB(0,255,241)
-local OFF = Color3.fromRGB(67,67,78)
+local MINT = Color3.fromRGB(119,242,190)
+local RED = Color3.fromRGB(163,48,57)
+local PALE_RED = Color3.fromRGB(255,145,153)
+local LINE = Color3.fromRGB(66,66,82)
+local FONT = Enum.Font.Gotham
+local BOLD = Enum.Font.GothamBold
+local LEFT, CENTRE, RIGHT = Enum.TextXAlignment.Left, Enum.TextXAlignment.Center, Enum.TextXAlignment.Right
+local offset = UDim2.fromOffset
 
-local function connect(signal,callback)
-    local c = signal:Connect(callback)
-    table.insert(connections,c)
+local alive = true
+local connections = {}
+local function connect(signal, fn)
+    local c = signal:Connect(fn)
+    connections[#connections+1] = c
     return c
 end
-
-local function make(class,parent,props)
-    local obj = Instance.new(class)
-    for k,v in pairs(props or {}) do
-        obj[k] = v
-    end
-    obj.Parent = parent
-    return obj
+local function make(class, parent, args)
+    local object = Instance.new(class)
+    for key, value in pairs(args) do object[key] = value end
+    object.Parent = parent
+    return object
 end
-
-local function corner(obj,r)
-    make("UICorner",obj,{
-        CornerRadius=UDim.new(0,r)
+local function round(obj, r)
+    make("UICorner", obj, {CornerRadius = UDim.new(0, r)})
+end
+local function outline(obj, color, width)
+    return make("UIStroke", obj, {
+        Color = color, Thickness = width, ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     })
 end
-
-local function tween(obj,duration,props,style)
-    local info = TweenInfo.new(
-        duration,
-        style or Enum.EasingStyle.Quart,
-        Enum.EasingDirection.Out
-    )
-    local t = TS:Create(obj,info,props)
-    t:Play()
-    return t
+local function box(parent, name, x, y, w, h, color, radius)
+    local f = make("Frame", parent, {
+        Name = name, Position = offset(x,y), Size = offset(w,h),
+        BackgroundColor3 = color or BG, BackgroundTransparency = color and 0 or 1,
+        BorderSizePixel = 0
+    })
+    if radius then round(f, radius) end
+    return f
 end
-
-local function getHumanoid()
-    local char = Player.Character
-    return char and
-        char:FindFirstChildOfClass("Humanoid")
+local function label(parent, name, x, y, w, h, text, size, color, align, font)
+    return make("TextLabel", parent, {
+        Name = name, Position = offset(x,y), Size = offset(w,h),
+        Text = text, Font = font or BOLD, TextSize = size,
+        TextColor3 = color or WHITE, TextXAlignment = align or LEFT,
+        AutoLocalize = false, BackgroundTransparency = 1, BorderSizePixel = 0
+    })
 end
-
--- =========================================
--- VEHICLE BOOST
--- =========================================
-
-local POWER_FIELDS = {
-    "PeakTorque",
-    "IdleTorque",
-    "RedlineTorque",
-    "VVLTorque",
-    "E_Torque",
-    "E_RedlineTorque",
-    "T_Efficiency",
-    "S_Efficiency",
-    "Horsepower",
-    "Torque",
-    "HPLimit"
-}
-
-local function restoreVehicle()
-    -- Invalidates any outstanding require before restoring the active session.
-    vehicleLoad = nil
-    local s = session
-    session = nil
-    if not s then return end
-    local function restore(fn)
-        local ok, err = pcall(fn)
-        if not ok then warn("[Smith's Hub] Vehicle restore:", err) end
-    end
-    for field, value in pairs(s.power) do
-        restore(function() s.tune[field] = value end)
-    end
-    for i, ratio in ipairs(s.ratios) do
-        restore(function() s.tune.Ratios[i] = ratio end)
-    end
-    restore(function() s.tune.SpeedLimit = s.speedLimit end)
+local function button(parent, name, x, y, w, h, text, color, ink, size)
+    local b = make("TextButton", parent, {
+        Name = name, Position = offset(x,y), Size = offset(w,h), Text = text,
+        BackgroundColor3 = color or PANEL, BorderSizePixel = 0, Active = true,
+        Font = BOLD, AutoLocalize = false, TextColor3 = ink or WHITE, TextSize = size or 13
+    })
+    round(b, 7)
+    return b
 end
-
-local function findVehicle()
-    local hum = getHumanoid()
-    local seat = hum and hum.SeatPart
-
-    if not seat or seat.Name ~= "DriveSeat" then
-        return nil
+local function input(parent, name, x, y, w, h, size)
+    local field = make("TextBox", parent, {
+        Name = name, Position = offset(x,y), Size = offset(w,h), Text = "",
+        Font = BOLD, TextSize = size, ClearTextOnFocus = false, MultiLine = false,
+        BorderSizePixel = 0, BackgroundColor3 = BG, TextColor3 = WHITE,
+        PlaceholderColor3 = GREY, AutoLocalize = false
+    })
+    round(field, 7)
+    local edge = outline(field, LINE, 1)
+    connect(field.Focused, function()
+        edge.Color = CYAN
+        field.CursorPosition = #field.Text + 1
+        field.SelectionStart = 1
+    end)
+    connect(field.FocusLost, function() edge.Color = LINE end)
+    return field
+end
+-- Studio has no local file asset loader. Decode the GitHub PNG in memory.
+-- Only non-interlaced 8-bit PNGs are accepted. Limit file size and output.
+local function decodeLogo(png)
+    assert(#png < 12582912 and png:sub(1,8)=="\137PNG\r\n\26\n","Invalid PNG")
+    local function u32(i)
+        local a,b,c,d = png:byte(i,i+3)
+        return ((a*256+b)*256+c)*256+d
     end
-
-    local node = seat.Parent
-
-    while node and node ~= WS do
-        local module = node:FindFirstChild("A-Chassis Tune")
-        if module and module:IsA("ModuleScript") then
-            return node,seat,module
+    local w,h = u32(17),u32(21)
+    local kind = png:byte(26)
+    local channels = ({[0]=1,[2]=3,[3]=1,[4]=2,[6]=4})[kind]
+    assert(channels and w>0 and h>0 and w*h<=8388608 and math.max(w,h)<=4096
+        and png:byte(25)==8 and png:byte(29)==0,"Unsupported PNG format")
+    local idat,palette,alpha,i = {},nil,nil,9
+    while i+11<=#png do
+        local len,tag = u32(i),png:sub(i+4,i+7)
+        assert(i+len+11<=#png,"Truncated PNG")
+        if tag=="IDAT" then idat[#idat+1] = png:sub(i+8,i+7+len)
+        elseif tag=="PLTE" then palette=png:sub(i+8,i+7+len)
+        elseif tag=="tRNS" then alpha=png:sub(i+8,i+7+len)
+        elseif tag=="IEND" then break end
+        i = i+len+12
+    end
+    local s = table.concat(idat)
+    local cap = (1+w*channels)*h
+    local out,pos,at,bits,pool = buffer.create(cap),0,3,0,0
+    assert(#s>6 and s:byte(1)%16==8 and s:byte(2)%64<32,"Invalid zlib header")
+    local powers = {[0]=1}
+    for j=1,16 do powers[j] = powers[j-1]*2 end
+    local function read(n)
+        while bits<n do
+            local b=s:byte(at)
+            assert(b,"Truncated logo")
+            pool=pool+b*powers[bits]
+            at,bits=at+1,bits+8
         end
-        node = node.Parent
+        local v = pool%powers[n]
+        pool,bits = (pool-v)/powers[n],bits-n
+        return v
     end
-
-    return nil
-end
-
-local function chassisValues(car)
-    local fallback
-
-    for _,obj in ipairs(PG:GetDescendants()) do
-        if obj.Name == "Values"
-            and obj:FindFirstChild("Gear")
-            and obj:FindFirstChild("RPM") then
-
-            local interface = obj.Parent
-
-            if interface
-                and interface.Name == "A-Chassis Interface" then
-
-                local ref = interface:FindFirstChild("Car")
-
-                if ref and ref:IsA("ObjectValue") then
-                    if ref.Value == car then
-                        return obj
-                    end
+    -- Canonical Huffman code lengths, indexed by symbol + 1.
+    local function tree(lengths)
+        local counts,codes,nextCode={},{},{}
+        for _,n in ipairs(lengths) do
+            if n>0 then counts[n]=(counts[n] or 0)+1 end
+        end
+        local k=0
+        for n=1,15 do
+            k=2*(k+(counts[n-1] or 0))
+            assert(k+(counts[n] or 0)<=powers[n],"Oversubscribed tree")
+            nextCode[n]=k
+        end
+        for sym,n in ipairs(lengths) do
+            if n>0 then
+                codes[powers[n]+nextCode[n]]=sym-1
+                nextCode[n]=nextCode[n]+1
+            end
+        end
+        return codes
+    end
+    local function symbol(codes)
+        local c=1
+        for _=1,15 do
+            if bits==0 then pool,bits,at=assert(s:byte(at),"Invalid deflate code"),8,at+1 end
+            local bit=pool%2
+            pool,bits=(pool-bit)/2,bits-1
+            c=c*2+bit
+            local v=codes[c]
+            if v then return v end
+        end
+        error("Invalid PNG symbol")
+    end
+    local function trees(mode)
+        local a,b={},{}
+        if mode==1 then
+            for j=0,287 do a[j+1]=j<144 and 8 or j<256 and 9 or j<280 and 7 or 8 end
+            for j=1,32 do b[j]=5 end
+        else
+            local na,nb,nc=read(5)+257,read(5)+1,read(4)+4
+            local order={16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15}
+            local lengths,all={},{}
+            for j=1,19 do lengths[order[j]+1]=j<=nc and read(3) or 0 end
+            local short=tree(lengths)
+            while #all<na+nb do
+                local v,n=symbol(short),1
+                if v==16 then v,n=assert(all[#all]),3+read(2)
+                elseif v==17 then v,n=0,3+read(3)
+                elseif v==18 then v,n=0,11+read(7) end
+                for _=1,n do all[#all+1]=v end
+            end
+            assert(#all==na+nb,"Invalid symbol lengths")
+            for j=1,na do a[j]=all[j] end
+            for j=1,nb do b[j]=all[j+na] end
+        end
+        return tree(a),tree(b)
+    end
+    local base={3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258}
+    local function yieldStudio()
+        task.wait()
+        assert(alive,"Closed")
+    end
+    local last,step=false,0
+    repeat
+        last=read(1)==1
+        local mode=read(2)
+        if mode==0 then
+            bits,pool=0,0
+            local n=read(16)
+            assert(read(16)==65535-n and pos+n<=cap)
+            buffer.writestring(out,pos,s:sub(at,at+n-1))
+            at,pos=at+n,pos+n
+        else
+            assert(mode~=3,"Invalid deflate block")
+            local literal,distance=trees(mode)
+            while true do
+                local x=symbol(literal)
+                if x==256 then break end
+                if x<256 then
+                    assert(pos<cap)
+                    buffer.writeu8(out,pos,x)
+                    pos=pos+1
                 else
-                    fallback = obj
-                end
-            end
-        end
-    end
-
-    return fallback
-end
-
-local function loadVehicle(car, seat, module)
-    if not alive or session or vehicleLoad then return end
-    if not chassisValues(car) then return end
-    local job = {car=car, seat=seat, module=module}
-    vehicleLoad = job
-
-    task.spawn(function()
-        local ok, tune = pcall(require, module)
-        -- require may yield: never revive an unloaded or superseded session.
-        if not alive or vehicleLoad ~= job then return end
-        local currentCar, currentSeat, currentModule = findVehicle()
-        if currentCar ~= car or currentSeat ~= seat or currentModule ~= module then
-            vehicleLoad = nil
-            return
-        end
-        local values = chassisValues(car)
-        if not ok or type(tune) ~= "table" or type(tune.Ratios) ~= "table"
-            or not values or not values.Parent then
-            vehicleLoad = nil
-            return
-        end
-
-        local neutralIndex
-        local ratios, power = {}, {}
-        for i, ratio in ipairs(tune.Ratios) do
-            if type(ratio) ~= "number" or ratio ~= ratio
-                or math.abs(ratio) == math.huge then
-                vehicleLoad = nil
-                return
-            end
-            ratios[i] = ratio
-            if not neutralIndex and math.abs(ratio) < 0.00001 then
-                neutralIndex = i
-            end
-        end
-        for _, field in ipairs(POWER_FIELDS) do
-            local value = tune[field]
-            if type(value) == "number" and value == value
-                and math.abs(value) < math.huge then power[field] = value end
-        end
-        if not neutralIndex or next(power) == nil then
-            vehicleLoad = nil
-            return
-        end
-        session = {
-            car=car, seat=seat, module=module, values=values, tune=tune,
-            ratios=ratios, power=power, speedLimit=tune.SpeedLimit,
-            firstGearIndex=neutralIndex+1, currentPower=1,
-        }
-        vehicleLoad = nil
-    end)
-end
-
-local function updateVehicle(s,dt)
-    local gearObj = s.values:FindFirstChild("Gear")
-    if not gearObj then return end
-
-    local throttleObj =
-        s.values:FindFirstChild("InputThrottle")
-        or s.values:FindFirstChild("Throttle")
-
-    local brakeObj =
-        s.values:FindFirstChild("InputBrake")
-        or s.values:FindFirstChild("Brake")
-
-    local throttle = throttleObj and throttleObj.Value or 0
-    local brake = brakeObj and brakeObj.Value or 0
-
-    local accelerating =
-        gearObj.Value > 0
-        and throttle > 0.05
-        and brake < 0.1
-
-    local desired =
-        accelerating and C.Acceleration or 1
-
-    local response = math.clamp(dt*8,0,1)
-
-    s.currentPower = s.currentPower
-        + (desired-s.currentPower)*response
-
-    for field,original in pairs(s.power) do
-        if field == "HPLimit" and original <= 0 then
-            s.tune[field] = original
-        else
-            s.tune[field] =
-                original*s.currentPower
-        end
-    end
-
-    -- All forward gears scale equally
-    for i=s.firstGearIndex,#s.ratios do
-        local original = s.ratios[i]
-
-        if type(original) == "number" then
-            s.tune.Ratios[i] =
-                original/C.GearSpeed
-        end
-    end
-
-    if type(s.speedLimit) == "number" then
-        s.tune.SpeedLimit =
-            s.speedLimit > 0
-            and s.speedLimit*C.GearSpeed
-            or s.speedLimit
-    end
-end
-
--- =========================================
--- CANDY ESP
--- =========================================
-
-local function getCandyFolders()
-    local events = WS:FindFirstChild("EVENTS")
-    local halloween = events
-        and events:FindFirstChild("Halloween 2026")
-
-    local folders = {}
-    if not halloween then return folders end
-
-    for _,name in ipairs({
-        "Candies",
-        "CandiesZone",
-        "CandiesZones"
-    }) do
-        local folder = halloween:FindFirstChild(name)
-        if folder then
-            table.insert(folders,folder)
-        end
-    end
-
-    return folders
-end
-
-local function isCandyPrompt(obj)
-    if not obj:IsA("ProximityPrompt")
-        or not obj.Enabled then
-        return false
-    end
-
-    local text = (
-        obj.Name.." "..
-        obj.ActionText.." "..
-        obj.ObjectText
-    ):lower()
-
-    return text:find("candy",1,true)
-        or text:find("collect",1,true)
-        or text:find("halloween",1,true)
-end
-
-local function promptPosition(prompt)
-    local node = prompt.Parent
-
-    while node and node ~= WS do
-        if node:IsA("BasePart") then
-            return node.Position
-        end
-
-        if node:IsA("Attachment") then
-            return node.WorldPosition
-        end
-
-        if node:IsA("Model") then
-            local ok,cf = pcall(function()
-                return node:GetPivot()
-            end)
-            if ok then return cf.Position end
-        end
-
-        node = node.Parent
-    end
-
-    return nil
-end
-
--- Locations completed in this script session. Only one shared table.
-local collectedPositions = {}
-
-local function alreadyCollected(pos)
-    if not pos then return false end
-    for _,savedPos in ipairs(collectedPositions) do
-        if (savedPos-pos).Magnitude <= C.MergeRadius then
-            return true
-        end
-    end
-    return false
-end
-
-
-local function findEntry(pos)
-    for _,entry in pairs(entries) do
-        if (entry.position-pos).Magnitude
-            <= C.MergeRadius then
-            return entry
-        end
-    end
-    return nil
-end
-
-local function createMarker(entry)
-    local holder = make("Part",WS,{
-        Name="SmithsHubCandyMarker",
-        Size=Vector3.new(0.2,0.2,0.2),
-        Position=entry.position,
-        Anchored=true,
-        CanCollide=false,
-        CanTouch=false,
-        CanQuery=false,
-        Transparency=1
-    })
-
-    local billboard = make("BillboardGui",PG,{
-        Name="SmithsHubCandyESP",
-        ResetOnSpawn=false,
-        Adornee=holder,
-        Size=UDim2.fromOffset(150,40),
-        StudsOffsetWorldSpace=Vector3.new(0,2.5,0),
-        AlwaysOnTop=true,
-        Enabled=C.ESP
-    })
-
-    local label = make("TextLabel",billboard,{
-        Size=UDim2.fromScale(1,1),
-        BackgroundTransparency=1,
-        Text="CANDY",
-        TextColor3=CYAN,
-        TextStrokeColor3=Color3.new(0,0,0),
-        TextStrokeTransparency=0.1,
-        Font=Enum.Font.GothamBold,
-        TextSize=13
-    })
-
-    entry.holder = holder
-    entry.billboard = billboard
-    entry.label = label
-end
-
-local function removeEntry(id)
-    local entry = entries[id]
-    if not entry then return end
-
-    if entry.billboard then
-        entry.billboard:Destroy()
-    end
-
-    if entry.holder then
-        entry.holder:Destroy()
-    end
-
-    entries[id] = nil
-end
-
-local function scanCandies()
-    -- Remove collected markers even if they had already become saved.
-    -- This also prevents old entries from surviving another scan.
-    local staleIds = {}
-    for id,entry in pairs(entries) do
-        if alreadyCollected(entry.position) then
-            table.insert(staleIds,id)
-        else
-            entry.prompt = nil
-            entry.state = "saved"
-        end
-    end
-    for _,id in ipairs(staleIds) do
-        removeEntry(id)
-    end
-
-    for _,folder in ipairs(getCandyFolders()) do
-        for _,obj in ipairs(folder:GetDescendants()) do
-            if isCandyPrompt(obj) then
-                local pos = promptPosition(obj)
-
-                -- Don't rediscover candy we've already completed.
-                if pos and not alreadyCollected(pos) then
-                    local entry = findEntry(pos)
-
-                    -- No new discovery with ESP disabled
-                    if not entry and C.ESP then
-                        entryCounter += 1
-
-                        local id = entryCounter
-
-                        entry = {
-                            id=id,
-                            position=pos,
-                            state="visible",
-                            prompt=nil,
-                            nextAttempt=0
-                        }
-
-                        entries[id] = entry
-                        createMarker(entry)
+                    local n=assert(base[x-256],"Invalid run")
+                    if x>=265 and x<285 then n=n+read(math.floor((x-261)/4)) end
+                    local code=symbol(distance)
+                    local back=code+1
+                    if code>=4 then
+                        local extra=math.floor(code/2)-1
+                        back=(2+code%2)*powers[extra]+1+read(extra)
                     end
-
-                    if entry then
-                        entry.position = pos
-                        entry.prompt = obj
-                        entry.state = "visible"
-
-                        if entry.holder then
-                            entry.holder.Position = pos
-                        end
+                    assert(code<30 and back<=pos and pos+n<=cap,"Invalid distance")
+                    while n>0 do
+                        local part=math.min(n,back)
+                        buffer.copy(out,pos,out,pos-back,part)
+                        n,pos,back=n-part,pos+part,back+part
                     end
                 end
+                if pos-step>=160000 then step=pos yieldStudio() end
             end
         end
-    end
-
-    visibleCount = 0
-    savedCount = 0
-
-    for _,entry in pairs(entries) do
-        if entry.state == "visible" then
-            visibleCount += 1
-            entry.label.Text = "CANDY"
-            entry.label.TextColor3 = CYAN
-        else
-            savedCount += 1
-            entry.label.Text = "SAVED CANDY"
-            entry.label.TextColor3 = ORANGE
-        end
-
-        entry.billboard.Enabled = C.ESP
-    end
-end
-
-local function clearMarkers()
-    local ids = {}
-
-    for id in pairs(entries) do
-        table.insert(ids,id)
-    end
-
-    for _,id in ipairs(ids) do
-        removeEntry(id)
-    end
-end
-
--- =========================================
--- AUTO CLAW
--- =========================================
-
-local clawPhase = "ready"
-local wasClawVisible = false
-local recoveryTime = 0
-local recoveryLastT = nil
-local recoveryLastX = nil
-local lastClawX = nil
-local lastClawT = nil
-local lastDifference = nil
-local lastTapAt = -100
-
-local function resetClaw()
-    clawPhase = "ready"
-    wasClawVisible = false
-    recoveryTime = 0
-    recoveryLastT = nil
-    recoveryLastX = nil
-    lastClawX = nil
-    lastClawT = nil
-    lastDifference = nil
-end
-
-local function guiVisible(obj)
-    if not obj or not obj:IsA("GuiObject") then
-        return false
-    end
-
-    local node = obj
-
-    while node and node ~= PG do
-        if node:IsA("GuiObject")
-            and not node.Visible then
-            return false
-        end
-
-        if node:IsA("ScreenGui")
-            and not node.Enabled then
-            return false
-        end
-
-        node = node.Parent
-    end
-
-    return node == PG
-end
-
-local function hasAncestor(obj,name)
-    local node = obj.Parent
-
-    while node and node ~= PG do
-        if node.Name == name then
-            return true
-        end
-        node = node.Parent
-    end
-
-    return false
-end
-
-local function getClaw()
-    local g = PG:FindFirstChild("CandyClaw")
-
-    if not g or not g:IsA("ScreenGui")
-        or not g.Enabled then
-        return nil
-    end
-
-    local carriage
-    local candy
-    local panel = g:FindFirstChild("Panel",true)
-    local best = -1
-
-    for _,obj in ipairs(g:GetDescendants()) do
-        if obj:IsA("GuiObject") then
-            if obj.Name == "Carriage"
-                and hasAncestor(obj,"Machine") then
-                carriage = obj
-
-            elseif obj.Name == "Candy" then
-                local score =
-                    (hasAncestor(obj,"Claw Snap") and 10 or 0)
-                    + (guiVisible(obj) and 5 or 0)
-
-                if score > best then
-                    best = score
-                    candy = obj
+    until last
+    assert(pos==cap,"Unexpected PNG size")
+    local size=math.min(128,math.max(w,h))
+    local rgba=buffer.create(size*size*4)
+    local stride=w*channels+1
+    local get,put=buffer.readu8,buffer.writeu8
+    local sy=0
+    for y=0,h-1 do
+        local row=y*stride+1
+        local filter=get(out,row-1)
+        assert(filter<=4,"Invalid row")
+        if filter>0 then
+            for j=0,stride-2 do
+                local k=row+j
+                local a=j>=channels and get(out,k-channels) or 0
+                local b=y>0 and get(out,k-stride) or 0
+                local d
+                if filter==1 then d=a
+                elseif filter==2 then d=b
+                elseif filter==3 then d=math.floor((a+b)/2)
+                else
+                    local c=(j>=channels and y>0) and get(out,k-stride-channels) or 0
+                    local da,db,dc=math.abs(b-c),math.abs(a-c),math.abs(a+b-2*c)
+                    d=(da<=db and da<=dc) and a or (db<=dc and b or c)
                 end
+                put(out,k,(get(out,k)+d)%256)
             end
         end
-    end
-
-    if not carriage or not candy or not panel then
-        return nil
-    end
-
-    if not guiVisible(carriage)
-        or not guiVisible(candy) then
-        return nil
-    end
-
-    return carriage,candy,panel
-end
-
-local function tapClaw(x,y)
-    local ok = pcall(function()
-        VIM:SendMouseButtonEvent(
-            x,y,0,true,game,0
-        )
-
-        task.defer(function()
-            pcall(function()
-                VIM:SendMouseButtonEvent(
-                    x,y,0,false,game,0
-                )
-            end)
-        end)
-    end)
-
-    return ok
-end
-
-local function clawStep()
-    if not (C.AutoClaw or C.AutoCollect) then
-        return
-    end
-
-    local carriage,candy,panel = getClaw()
-
-    if not carriage then
-        resetClaw()
-        clawStatus = "Waiting for claw minigame"
-        return
-    end
-
-    if not wasClawVisible then
-        resetClaw()
-        wasClawVisible = true
-    end
-
-    local now = os.clock()
-
-    local clawX =
-        carriage.AbsolutePosition.X
-        + carriage.AbsoluteSize.X/2
-
-    local candyX =
-        candy.AbsolutePosition.X
-        + candy.AbsoluteSize.X/2
-
-    local gap = clawX-candyX
-
-    if clawPhase == "recovering" then
-        local dt = recoveryLastT and now - recoveryLastT or 0
-        local moved = recoveryLastX and math.abs(clawX-recoveryLastX) or 0
-        local speed = dt > 0 and moved / dt or 0
-        recoveryLastX, recoveryLastT = clawX, now
-        if now-lastTapAt >= C.TapCooldown
-            and math.abs(gap) >= C.RetryDistance
-            and speed >= C.RetrySpeed then
-            recoveryTime += math.min(dt, 0.1)
-        else
-            recoveryTime = 0
-        end
-        if recoveryTime >= C.RetryDuration then
-            clawPhase = "ready"
-            lastClawX, lastClawT, lastDifference = nil, nil, nil
-            recoveryTime = 0
-        end
-        return
-    end
-
-    local speed = 0
-
-    if lastClawX and lastClawT
-        and now > lastClawT then
-        speed = math.clamp(
-            (clawX-lastClawX)/(now-lastClawT),
-            -3000,
-            3000
-        )
-    end
-
-    local diff =
-        clawX + speed*C.TapLead - candyX
-
-    local crossed =
-        lastDifference ~= nil
-        and diff*lastDifference <= 0
-        and math.abs(diff) <= C.CrossingTolerance
-        and math.abs(lastDifference)
-            <= C.CrossingTolerance
-
-    local aligned =
-        math.abs(diff) <= C.TapTolerance
-
-    lastClawX = clawX
-    lastClawT = now
-    lastDifference = diff
-
-    clawStatus = string.format(
-        "Claw target: %.0f px",diff
-    )
-
-    if not aligned and not crossed then return end
-    if now-lastTapAt < C.TapCooldown then return end
-
-    local x = math.floor(
-        panel.AbsolutePosition.X
-        + panel.AbsoluteSize.X*0.5
-    )
-
-    local y = math.floor(
-        panel.AbsolutePosition.Y
-        + panel.AbsoluteSize.Y*0.86
-    )
-
-    lastTapAt = now
-
-    if tapClaw(x,y) then
-        clawPhase = "recovering"
-        recoveryLastX = clawX
-        recoveryLastT = now
-        recoveryTime = 0
-        clawStatus = "Claw tap sent"
-    end
-end
-
--- =========================================
--- AUTO COLLECT (VISIBLE + SAVED DISCOVERED MARKERS)
--- =========================================
-
--- When the claw closes, verify it stays closed briefly,
--- then wait ANOTHER two seconds before travelling.
-local nextCandyAt = 0
-local clawClosedSince = nil
-
--- Unlike getClaw(), this also checks the result/payout period.
--- The moving carriage may disappear before the CandyClaw UI closes.
-local function isClawUIOpen()
-    local g = PG:FindFirstChild("CandyClaw")
-
-    if not g or not g:IsA("ScreenGui") or not g.Enabled then
-        return false
-    end
-
-    local panel = g:FindFirstChild("Panel", true)
-
-    if panel and panel:IsA("GuiObject")
-        and guiVisible(panel) then
-        return true
-    end
-
-    -- Some versions hide the game panel while displaying results.
-    for _,obj in ipairs(g:GetDescendants()) do
-        if obj:IsA("GuiObject") and guiVisible(obj) then
-            local name = obj.Name:lower()
-            if name:find("result",1,true)
-                or name:find("reward",1,true)
-                or name:find("payout",1,true)
-                or name:find("complete",1,true)
-                or name:find("win",1,true) then
-                return true
-            end
-        end
-    end
-
-    -- With the Panel hidden and no result visible, the game has closed.
-    -- If this GUI has no Panel, treat Enabled as open to be safe.
-    return panel == nil
-end
-
--- Only explicit outcome evidence can permanently clear a candy.
-local evidence = nil
-local CANDY_COUNTERS = {
-    candy=true, candies=true, candycount=true, candiescollected=true,
-    halloweencandy=true, halloweencandies=true,
-}
-local function positiveResult(text)
-    local t = text:lower():gsub("<[^>]->", "")
-    for _, word in ipairs({"fail", "miss", "lost", "cancel", "not collected", "try again",
-        "unsuccess", "not successful", "nothing", "no candy", "no reward"}) do
-        if t:find(word, 1, true) then return false end
-    end
-    if t:find("%f[%d]0%s+cand") then return false end
-    if t:find("chance", 1, true) or t:find("success rate", 1, true)
-        or t:find("if you", 1, true) then return false end
-    return t:match("^%s*success%s*$") ~= nil
-        or t:match("^%s*success[%p%s]") ~= nil
-        or t:match("^%s*successful%s*$") ~= nil
-        or t:match("^%s*successful[%p%s]") ~= nil
-        or t:find("you won", 1, true) ~= nil
-        or t:find("you caught", 1, true) ~= nil
-        or t:find("candy collected", 1, true) ~= nil
-        or t:find("collected candy", 1, true) ~= nil
-        or t:find("you collected", 1, true) ~= nil
-end
-
-local function visibleResultTexts()
-    local result = {}
-    local g = PG:FindFirstChild("CandyClaw")
-    if not g then return result end
-    for _, obj in ipairs(g:GetDescendants()) do
-        if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and guiVisible(obj) then
-            result[obj] = obj.Text
-        end
-    end
-    return result
-end
-
-local function beginEvidence(entry)
-    local state = {entry=entry, texts=visibleResultTexts(), counters={}, flags={}, success=false}
-    for _, obj in ipairs(Player:GetDescendants()) do
-        local name = obj.Name:lower():gsub("[^%w]", "")
-        if CANDY_COUNTERS[name] and (obj:IsA("IntValue") or obj:IsA("NumberValue"))
-            and not obj:IsDescendantOf(PG) then state.counters[obj] = obj.Value end
-    end
-    local node = entry.prompt
-    while node and node ~= WS do
-        for _, key in ipairs({"Collected", "CollectionSuccess"}) do
-            table.insert(state.flags, {object=node, key=key, value=node:GetAttribute(key)})
-        end
-        if node:IsA("Model") then break end
-        node = node.Parent
-    end
-    evidence = state
-end
-
-local function observeEvidence()
-    local state = evidence
-    if not state or state.success or state.entry ~= currentTarget then return end
-    for obj, before in pairs(state.counters) do
-        if obj.Parent and obj.Value > before then state.success=true; return end
-    end
-    for _, flag in ipairs(state.flags) do
-        if flag.object.Parent and flag.value ~= true
-            and flag.object:GetAttribute(flag.key) == true then
-            state.success=true
-            return
-        end
-    end
-    for obj, text in pairs(visibleResultTexts()) do
-        if text ~= state.texts[obj] and positiveResult(text) then
-            state.success=true
-            return
-        end
-    end
-end
-
-local function stopCollection()
-    collectionGeneration += 1
-    evidence = nil
-    currentTarget = nil
-    collectPhase = "idle"
-    collectStarted = 0
-    clawClosedSince = nil
-    nextCandyAt = 0
-    collectStatus = "Auto Collect: OFF"
-end
-
--- Select already discovered candies, regardless of whether they
--- are currently streamed in (visible) or remembered (saved).
-local function findCollectTarget()
-    local hum = getHumanoid()
-    local root = hum and hum.RootPart
-
-    if not root then return nil end
-
-    local bestEntry
-    local bestDistance = math.huge
-    local now = os.clock()
-
-    for _,entry in pairs(entries) do
-        local eligible =
-            entry.state == "visible"
-            or entry.state == "saved"
-
-        if eligible and entry.position
-            and now >= (entry.nextAttempt or 0) then
-
-            local distance =
-                (root.Position-entry.position).Magnitude
-
-            if distance < bestDistance then
-                bestDistance = distance
-                bestEntry = entry
-            end
-        end
-    end
-
-    return bestEntry
-end
-
-local function skipTarget(reason)
-    evidence = nil
-    if currentTarget then
-        currentTarget.nextAttempt =
-            os.clock() + C.TargetRetryDelay
-    end
-
-    currentTarget = nil
-    collectPhase = "idle"
-    collectStarted = 0
-    clawClosedSince = nil
-    collectStatus = reason
-end
-
-local function finishClaw()
-    local now = os.clock()
-    local confirmed = currentTarget and evidence and evidence.success
-        and evidence.entry == currentTarget
-    if currentTarget then
-        if confirmed then
-            local pos = currentTarget.position
-            if pos and not alreadyCollected(pos) then table.insert(collectedPositions, pos) end
-            local removeIds = {}
-            for id, entry in pairs(entries) do
-                if id == currentTarget.id or (pos and
-                    (entry.position-pos).Magnitude <= C.MergeRadius) then
-                    table.insert(removeIds, id)
+        while sy<size and math.floor((sy+0.5)*h/size)==y do
+            for sx=0,size-1 do
+                local px=row+math.floor((sx+0.5)*w/size)*channels
+                local dest=(sy*size+sx)*4
+                local r=get(out,px)
+                local g,b,a=r,r,255
+                if kind==3 then
+                    local idx=r
+                    r,g,b=palette:byte(idx*3+1,idx*3+3)
+                    a=alpha and alpha:byte(idx+1) or 255
+                elseif kind==4 then a=get(out,px+1)
+                elseif channels>=3 then
+                    g,b=get(out,px+1),get(out,px+2)
+                    if kind==6 then a=get(out,px+3) end
                 end
+                put(rgba,dest,r) put(rgba,dest+1,g) put(rgba,dest+2,b) put(rgba,dest+3,a)
             end
-            for _, id in ipairs(removeIds) do removeEntry(id) end
-        else
-            -- A loss, cancellation or unknown result remains available for retry.
-            currentTarget.nextAttempt = now + C.TargetRetryDelay
+            sy=sy+1
         end
+        if y%32==31 then yieldStudio() end
     end
-    evidence = nil
-    currentTarget = nil
-    collectPhase = "idle"
-    clawClosedSince = nil
-    nextCandyAt = 0
-    collectStatus = confirmed and "Collection confirmed | Ready for next candy"
-        or "Collection unconfirmed | Candy kept for retry"
+    return rgba,size
 end
 
-local function collectionStep()
-    if not C.AutoCollect then return end
-
-    local hum = getHumanoid()
-    local root = hum and hum.RootPart
-
-    if not root then
-        collectStatus = "Waiting for character"
-        return
-    end
-
-    local now = os.clock()
-    observeEvidence()
-    local clawOpen = isClawUIOpen()
-
-    -- While the claw or payout screen is active, never teleport.
-    if collectPhase == "playing" then
-        if clawOpen then
-            clawClosedSince = nil
-            collectStatus = "Claw active | Waiting for result screen"
-            return
-        end
-
-        -- The carriage can disappear mid-animation. Require a
-        -- sustained close before starting the payout cooldown.
-        if not clawClosedSince then
-            clawClosedSince = now
-            collectStatus = "Confirming claw has fully closed"
-            return
-        end
-
-        if now - clawClosedSince < C.ClawCloseConfirm then
-            return
-        end
-
-        -- Keep the target/evidence through the payout delay in case a late
-        -- result appears. Nothing is permanently marked collected here.
-        collectPhase = "cooldown"
-        nextCandyAt = now + C.NextCandyDelay
-        collectStatus = "Claw closed | Waiting 2 seconds"
-        return
-    end
-
-    if collectPhase == "cooldown" then
-        if clawOpen then
-            -- Late result screen: do not count this time as cooldown.
-            collectPhase = "playing"
-            clawClosedSince = nil
-            collectStatus = "Waiting for result/payout screen"
-            return
-        end
-
-        local remaining = nextCandyAt - now
-        if remaining > 0 then
-            collectStatus = string.format(
-                "Payout delay | Next candy in %.1f s",
-                remaining
-            )
-            return
-        end
-
-        finishClaw()
-        return
-    end
-
-    if collectPhase == "triggered" then
-        if clawOpen or (evidence and evidence.success) then
-            collectPhase = "playing"
-            clawClosedSince = nil
-            collectStatus = "Playing claw minigame"
-        elseif now - collectStarted > 12 then
-            skipTarget("Minigame timeout; skipping")
-        else
-            collectStatus = "Waiting for claw to open"
-        end
-        return
-    end
-
-    -- An already-open claw must finish before starting any new candy.
-    if clawOpen then
-        collectPhase = "playing"
-        clawClosedSince = nil
-        collectStatus = "Waiting for existing claw to close"
-        return
-    end
-
-    if not currentTarget then
-        currentTarget = findCollectTarget()
-
-        if not currentTarget then
-            collectStatus = "No available visible or saved candies"
-            return
-        end
-
-        collectStarted = now
-        collectPhase = "travelling"
-
-        -- Only travel to locations previously detected by ESP;
-        -- no map sweep, random searching, or unexplored locations.
-        root.CFrame = CFrame.new(
-            currentTarget.position
-            + Vector3.new(0,3,0)
-        )
-
-        root.AssemblyLinearVelocity = Vector3.zero
-
-        collectStatus = currentTarget.state == "visible"
-            and "Travelling to visible candy"
-            or "Travelling to saved candy"
-        return
-    end
-
-    if collectPhase == "travelling" then
-        if now - collectStarted < 0.7 then
-            return
-        end
-
-        if isClawUIOpen() then
-            collectStatus = "Waiting for existing claw to close"
-            return
-        end
-
-        local prompt = currentTarget.prompt
-
-        if prompt and prompt.Parent and prompt.Enabled then
-            if type(fireproximityprompt) ~= "function" then
-                skipTarget("Executor lacks fireproximityprompt")
-                return
-            end
-
-            local pos = promptPosition(prompt)
-
-            if pos then
-                root.CFrame = CFrame.new(
-                    pos + Vector3.new(0,2,0)
-                )
-                root.AssemblyLinearVelocity = Vector3.zero
-            end
-
-            beginEvidence(currentTarget)
-            local generation = collectionGeneration
-            local target = currentTarget
-            local ok,err = pcall(function()
-                fireproximityprompt(prompt)
-            end)
-            if not alive or not C.AutoCollect or generation ~= collectionGeneration
-                or target ~= currentTarget then return end
-
-            if ok then
-                collectPhase = "triggered"
-                collectStarted = now
-                collectStatus = "Opening candy | Waiting for claw"
-            else
-                warn("[Smith's Hub] Candy prompt:",err)
-                skipTarget("Prompt failed; trying another candy")
-            end
-
-        elseif now - collectStarted > 8 then
-            skipTarget("Candy not streamed; trying another")
-        else
-            collectStatus = "Waiting for candy to stream"
-        end
-    end
-end
-
--- =========================================
--- GUI CREATION
--- =========================================
-
-local guiParent = PG
-
-if type(gethui) == "function" then
-    local ok,result = pcall(gethui)
-    if ok and typeof(result) == "Instance" then guiParent = result end
-end
-
-local gui = make("ScreenGui",guiParent,{
-    Name="SmithsHubV154",
-    ResetOnSpawn=false,
-    IgnoreGuiInset=true,
-    DisplayOrder=9000,
-    ZIndexBehavior=Enum.ZIndexBehavior.Sibling
-})
-
-local window = make("Frame",gui,{
-    Size=UDim2.fromOffset(660,350),
-    Position=UDim2.new(0.5,-330,0.32,0),
-    BackgroundColor3=BG,
-    BorderSizePixel=0,
-    Active=true,
-    Visible=false
-})
-corner(window,12)
-
-local border = make("UIStroke",window,{
-    Color=ORANGE,
-    Thickness=2
-})
-
-local windowScale = make("UIScale",window,{
-    Scale=0.92
-})
-
-local header = make("Frame",window,{
-    Size=UDim2.new(1,0,0,48),
-    BackgroundTransparency=1,
-    Active=true
-})
-
-local headerLogo = make("ImageLabel",header,{
-    Position=UDim2.fromOffset(12,7),
-    Size=UDim2.fromOffset(34,34),
-    BackgroundTransparency=1,
-    Image="",
-    ScaleType=Enum.ScaleType.Fit,
-    ZIndex=3
-})
-
-local headerFallback = make("TextLabel",header,{
-    Position=UDim2.fromOffset(12,7),
-    Size=UDim2.fromOffset(34,34),
-    BackgroundColor3=PANEL,
-    Text="S",
-    TextColor3=WHITE,
-    Font=Enum.Font.GothamBlack,
-    TextSize=23,
-    ZIndex=2
-})
-corner(headerFallback,7)
-
-make("TextLabel",header,{
-    Text="SMITH'S HUB  |  V15.4",
-    Position=UDim2.fromOffset(56,2),
-    Size=UDim2.fromOffset(300,44),
-    BackgroundTransparency=1,
-    TextColor3=WHITE,
-    Font=Enum.Font.GothamBold,
-    TextSize=17,
-    TextXAlignment=Enum.TextXAlignment.Left
-})
-
-local function headerButton(text,x,color)
-    local button = make("TextButton",header,{
-        Text=text,
-        Position=UDim2.new(1,x,0,9),
-        Size=UDim2.fromOffset(30,28),
-        BackgroundColor3=color,
-        TextColor3=WHITE,
-        Font=Enum.Font.GothamBold,
-        TextSize=20,
-        BorderSizePixel=0
+-- The only image source is the original GitHub file. No code is downloaded.
+local logoImages = {}
+local function brand(parent,x,y,size)
+    local slot = box(parent,"Logo",x,y,size,size,BG,7)
+    local fallback = label(slot,"Fallback",0,0,size,size,"S",math.floor(size*.74),WHITE,CENTRE,Enum.Font.GothamBlack)
+    make("UIGradient",fallback,{Color=ColorSequence.new(CYAN,Color3.fromRGB(230,72,252)),Rotation=45})
+    local icon = make("ImageLabel",slot,{
+        Name="LogoImage",Size=UDim2.fromScale(1,1),BackgroundTransparency=1,
+        Image="",ScaleType=Enum.ScaleType.Fit,ZIndex=2
     })
-    corner(button,6)
-    return button
+    logoImages[#logoImages+1] = {icon,fallback}
 end
-
-local minimize = headerButton("−",-80,PANEL)
-local close = headerButton(
-    "×",-43,Color3.fromRGB(150,44,48)
-)
-
-local mini = make("TextButton",gui,{
-    Text="S",
-    Size=UDim2.fromOffset(52,52),
-    Position=window.Position,
-    BackgroundColor3=BG,
-    BorderSizePixel=0,
-    TextColor3=WHITE,
-    Font=Enum.Font.GothamBlack,
-    TextSize=26,
-    Active=true,
-    Visible=false
-})
-corner(mini,11)
-
-local miniLogo = make("ImageLabel",mini,{
-    Size=UDim2.new(1,-8,1,-8),
-    Position=UDim2.fromOffset(4,4),
-    BackgroundTransparency=1,
-    Image="",
-    ScaleType=Enum.ScaleType.Fit
-})
-
-local miniBorder = make("UIStroke",mini,{
-    Color=ORANGE,
-    Thickness=2
-})
-
--- =========================================
--- 3 SECOND WELCOME ANIMATION
--- =========================================
-
-local splash = make("Frame",gui,{
-    Name="WelcomeOverlay",
-    Size=UDim2.fromScale(1,1),
-    Position=UDim2.fromScale(0,0),
-    BackgroundColor3=Color3.fromRGB(8,9,15),
-    BackgroundTransparency=0.25,
-    BorderSizePixel=0,
-    ZIndex=20
-})
-
-local splashCard = make("Frame",splash,{
-    AnchorPoint=Vector2.new(0.5,0.5),
-    Position=UDim2.fromScale(0.5,0.5),
-    Size=UDim2.fromOffset(76,76),
-    BackgroundColor3=BG,
-    BorderSizePixel=0,
-    ClipsDescendants=true,
-    ZIndex=21
-})
-corner(splashCard,18)
-
-local splashBorder = make("UIStroke",splashCard,{
-    Color=ORANGE,
-    Thickness=2.5
-})
-
-local splashLogo = make("ImageLabel",splashCard,{
-    AnchorPoint=Vector2.new(0.5,0.5),
-    Position=UDim2.fromScale(0.5,0.5),
-    Size=UDim2.fromOffset(52,52),
-    Image="",
-    BackgroundTransparency=1,
-    ScaleType=Enum.ScaleType.Fit,
-    ZIndex=24
-})
-
-local splashFallback = make("TextLabel",splashCard,{
-    AnchorPoint=Vector2.new(0.5,0.5),
-    Position=UDim2.fromScale(0.5,0.5),
-    Size=UDim2.fromOffset(52,52),
-    BackgroundColor3=PANEL,
-    Text="S",
-    TextColor3=WHITE,
-    Font=Enum.Font.GothamBlack,
-    TextSize=34,
-    ZIndex=23
-})
-corner(splashFallback,12)
-
-local welcomeTitle = make("TextLabel",splashCard,{
-    Text="WELCOME TO SMITH'S HUB",
-    Position=UDim2.fromOffset(115,39),
-    Size=UDim2.fromOffset(380,42),
-    BackgroundTransparency=1,
-    TextTransparency=1,
-    TextColor3=WHITE,
-    Font=Enum.Font.GothamBold,
-    TextSize=21,
-    TextXAlignment=Enum.TextXAlignment.Left,
-    ZIndex=23
-})
-
-local welcomeSubtitle = make("TextLabel",splashCard,{
-    Text="Movement  •  Auto Farm",
-    Position=UDim2.fromOffset(116,88),
-    Size=UDim2.fromOffset(370,25),
-    BackgroundTransparency=1,
-    TextTransparency=1,
-    TextColor3=GREY,
-    Font=Enum.Font.GothamMedium,
-    TextSize=13,
-    TextXAlignment=Enum.TextXAlignment.Left,
-    ZIndex=23
-})
-
-local loadingText = make("TextLabel",splashCard,{
-    Text="LOADING SMITH'S HUB...",
-    Position=UDim2.fromOffset(116,122),
-    Size=UDim2.fromOffset(370,20),
-    BackgroundTransparency=1,
-    TextTransparency=1,
-    TextColor3=ORANGE,
-    Font=Enum.Font.Gotham,
-    TextSize=11,
-    TextXAlignment=Enum.TextXAlignment.Left,
-    ZIndex=23
-})
-
-local progressTrack = make("Frame",splashCard,{
-    Position=UDim2.fromOffset(116,151),
-    Size=UDim2.fromOffset(365,5),
-    BackgroundColor3=PANEL,
-    BackgroundTransparency=1,
-    BorderSizePixel=0,
-    ZIndex=23
-})
-corner(progressTrack,4)
-
-local progressFill = make("Frame",progressTrack,{
-    Size=UDim2.fromScale(0,1),
-    BackgroundColor3=ORANGE,
-    BorderSizePixel=0,
-    ZIndex=24
-})
-corner(progressFill,4)
-
--- Keep the registered PNG available for later minimising and reopening.
+local loadedImage
+onClose(function() if loadedImage then loadedImage:Destroy() loadedImage=nil end end)
 local function loadLogo()
-    task.spawn(function()
-        local ok, err = pcall(function()
-            local assetLoader = type(getcustomasset) == "function"
-                and getcustomasset or getsynasset
-            if type(writefile) ~= "function" or type(assetLoader) ~= "function" then
-                error("Executor lacks writefile/getcustomasset support.")
-            end
-            local bytes = game:HttpGet(LOGO_URL)
-            if not alive then return end
-            if type(bytes) ~= "string" or bytes:sub(1,8) ~= "\137PNG\r\n\26\n" then
-                error("assets/logo.png did not return a valid PNG.")
-            end
-            writefile(LOGO_FILE, bytes)
-            local asset = assetLoader(LOGO_FILE)
-            if type(asset) ~= "string" or asset == "" then error("Invalid logo asset.") end
-            if not alive then return end
-            headerLogo.Image = asset
-            miniLogo.Image = asset
-            if splashLogo.Parent then splashLogo.Image = asset end
-            local fetched = false
-            CP:PreloadAsync({asset}, function(_, result)
-                if result == Enum.AssetFetchStatus.Success then fetched = true end
-            end)
-            if not alive then return end
-            if not fetched and not headerLogo.IsLoaded and not miniLogo.IsLoaded then
-                error("The logo could not be displayed.")
-            end
-            headerFallback.Visible = false
-            if splashFallback.Parent then splashFallback.Visible = false end
-            mini.Text = ""
-        end)
-        if not ok and alive then
-            headerFallback.Visible = true
-            if splashFallback.Parent then splashFallback.Visible = true end
-            mini.Text = "S"
-            warn("[Smith's Hub] Logo unavailable:", err)
-        end
-    end)
-end
-loadLogo()
-
--- Stage 1: logo stays centered for 0.5s
-task.delay(0.5,function()
-    if not alive or not splashCard.Parent then return end
-
-    -- Stage 2: panel expands outward from logo
-    tween(splashCard,0.68,{
-        Size=UDim2.fromOffset(520,180)
-    })
-
-    tween(splashLogo,0.68,{
-        Position=UDim2.new(0,63,0.5,0)
-    })
-
-    tween(splashFallback,0.68,{
-        Position=UDim2.new(0,63,0.5,0)
-    })
-end)
-
-task.delay(1.15,function()
-    if not alive or not splashCard.Parent then return end
-
-    -- Stage 3: reveal welcome message
-    tween(welcomeTitle,0.35,{
-        TextTransparency=0
-    })
-
-    tween(welcomeSubtitle,0.45,{
-        TextTransparency=0
-    })
-
-    tween(loadingText,0.45,{
-        TextTransparency=0
-    })
-
-    tween(progressTrack,0.3,{
-        BackgroundTransparency=0
-    })
-
-    tween(progressFill,1.35,{
-        Size=UDim2.fromScale(1,1)
-    },Enum.EasingStyle.Sine)
-end)
-
-task.delay(2.65,function()
-    if not alive or not splashCard.Parent then return end
-
-    -- Fade the intro out
-    tween(splash,0.32,{
-        BackgroundTransparency=1
-    })
-
-    tween(splashCard,0.32,{
-        BackgroundTransparency=1
-    })
-
-    tween(splashBorder,0.32,{
-        Transparency=1
-    })
-
-    for _,label in ipairs({
-        welcomeTitle,
-        welcomeSubtitle,
-        loadingText
-    }) do
-        tween(label,0.25,{
-            TextTransparency=1
-        })
-    end
-
-    tween(splashLogo,0.25,{
-        ImageTransparency=1
-    })
-
-    tween(splashFallback,0.25,{
-        TextTransparency=1,
-        BackgroundTransparency=1
-    })
-
-    tween(progressTrack,0.25,{
-        BackgroundTransparency=1
-    })
-
-    tween(progressFill,0.25,{
-        BackgroundTransparency=1
-    })
-end)
-
-task.delay(3,function()
     if not alive then return end
-
-    if splash.Parent then
-        splash:Destroy()
-    end
-
-    window.Visible=true
-
-    tween(windowScale,0.38,{
-        Scale=1
-    },Enum.EasingStyle.Back)
-end)
-
--- =========================================
--- DRAGGING
--- =========================================
-
-local function draggable(handle,target)
-    local dragging=false
-    local moved=false
-    local activeInput
-    local startMouse
-    local startPos
-
-    connect(handle.InputBegan,function(input)
-        if input.UserInputType ==
-            Enum.UserInputType.MouseButton1
-            or input.UserInputType ==
-            Enum.UserInputType.Touch then
-
-            dragging=true
-            moved=false
-            activeInput=input
-            startMouse=input.Position
-            startPos=target.Position
+    local ok,err = pcall(function()
+        local raw = Http:GetAsync(LOGO_URL)
+        if not alive then return end
+        local rgba,n = decodeLogo(raw)
+        if not alive then return end
+        local size = Vector2.new(n,n)
+        loadedImage = assert(game:GetService("AssetService"):CreateEditableImage({Size=size}),"No image memory")
+        loadedImage:WritePixelsBuffer(Vector2.zero,size,rgba)
+        for _,pair in ipairs(logoImages) do
+            pair[1].ImageContent = Content.fromObject(loadedImage)
+            pair[2].Visible = false
         end
     end)
-
-    connect(UIS.InputChanged,function(input)
-        if not dragging then return end
-
-        if input==activeInput
-            or (activeInput
-                and activeInput.UserInputType ==
-                    Enum.UserInputType.MouseButton1
-                and input.UserInputType ==
-                    Enum.UserInputType.MouseMovement) then
-
-            local delta=input.Position-startMouse
-            if delta.Magnitude>8 then moved=true end
-
-            target.Position=UDim2.new(
-                startPos.X.Scale,
-                startPos.X.Offset+delta.X,
-                startPos.Y.Scale,
-                startPos.Y.Offset+delta.Y
-            )
-        end
-    end)
-
-    connect(UIS.InputEnded,function(input)
-        if input==activeInput
-            or (activeInput
-                and activeInput.UserInputType ==
-                    Enum.UserInputType.MouseButton1
-                and input.UserInputType ==
-                    Enum.UserInputType.MouseButton1) then
-
-            dragging=false
-            activeInput=nil
-        end
-    end)
-
-    return function()
-        return moved
+    if not ok and alive then
+        warn("[Smith's Hub] GitHub logo unavailable in this Studio session, showing S.",err)
     end
 end
 
-draggable(header,window)
-local miniMoved=draggable(mini,mini)
-
--- =========================================
--- TABS
--- =========================================
-
-local nav=make("Frame",window,{
-    Position=UDim2.fromOffset(16,55),
-    Size=UDim2.new(1,-32,0,39),
-    BackgroundColor3=DARK,
-    BorderSizePixel=0
+local gui = make("ScreenGui",nil,{
+    Name = GUI_NAME, ResetOnSpawn = false, DisplayOrder = 9000,
+    ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets, ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 })
-corner(nav,8)
-
-local function tabButton(text,x)
-    local btn=make("TextButton",nav,{
-        Text=text,
-        Position=UDim2.new(x,3,0,3),
-        Size=UDim2.new(0.5,-6,1,-6),
-        BackgroundColor3=PANEL,
-        BorderSizePixel=0,
-        TextColor3=WHITE,
-        Font=Enum.Font.GothamBold,
-        TextSize=13
-    })
-    corner(btn,7)
-    return btn
+gui:SetAttribute("SmithsHubUI",true)
+local function dispose()
+    if not alive then return end
+    alive = false
+    for i=#cleaners,1,-1 do
+        local ok,why = pcall(cleaners[i])
+        if not ok then warn("[Smiths Hub]",why) end
+    end
+    for _,c in ipairs(connections) do c:Disconnect() end
+    connections = {}
 end
+connect(gui.Destroying, dispose)
+local unload = make("BindableFunction",gui,{Name = "UnloadStudioUI"})
+unload.OnInvoke = function() dispose() return true end
+local surface = box(gui, "Surface",0,0,0,0)
+surface.Size = UDim2.fromScale(1,1)
+local window = box(surface,"Window",0,0,WIDTH,HEIGHT,BG,12)
+window.Active = true
+local border = outline(window, ORANGE, 2)
+local scale = make("UIScale",window,{Scale = 1})
+local header = box(window, "Header",0,0,570,48)
+header.Active = true
+brand(header,12,7,34)
+label(header,"Title",56,1,258,46,"SMITH'S HUB  |  "..VERSION,17,WHITE)
+label(header,"Season",300,1,262,46,"CHRISTMAS 2026    /    STUDIO",12,GREY,RIGHT)
+local minimise = button(window,"Minimise",580,9,30,29,"−",PANEL,WHITE,20)
+local close = button(window,"Close",617,9,30,29,"×",RED,WHITE,20)
+connect(close.Activated,function()
+    dispose()
+    gui:Destroy()
+end)
+local mini = button(surface,"Compact",16,110,52,52,"",BG)
+mini.Visible = false
+brand(mini,4,4,44)
+local miniBorder = outline(mini,ORANGE,2)
 
-local movementTab=tabButton("MOVEMENT",0)
-local farmTab=tabButton("AUTO FARM",0.5)
-
-local movementPage=make("Frame",window,{
-    Position=UDim2.fromOffset(16,105),
-    Size=UDim2.new(1,-32,1,-120),
-    BackgroundTransparency=1
-})
-
-local farmPage=make("Frame",window,{
-    Position=UDim2.fromOffset(16,105),
-    Size=UDim2.new(1,-32,1,-120),
-    BackgroundTransparency=1,
-    Visible=false
-})
-
-local function setTab(movement)
-    movementPage.Visible=movement
-    farmPage.Visible=not movement
-
-    movementTab.BackgroundColor3=
-        movement and ORANGE or PANEL
-
-    farmTab.BackgroundColor3=
-        movement and PANEL or ORANGE
+local nav = box(window,"Tabs",16,55,628,39,DARK,8)
+local movementTab = button(nav,"Movement",3,3,308,33,"MOVEMENT")
+local eventTab = button(nav,"Christmas",317,3,308,33,"AUTO FARM")
+local movement = box(window,"Movement",16,105,628,230)
+local event = box(window,"Christmas",16,105,628,230)
+local function setTab(onMovement)
+    movement.Visible = onMovement
+    event.Visible = not onMovement
+    for _,b in ipairs({movementTab,eventTab}) do
+        local on = (b == movementTab) == onMovement
+        b.BackgroundColor3 = on and ORANGE or PANEL
+        b.TextColor3 = on and BG or WHITE
+    end
 end
-
-connect(movementTab.MouseButton1Click,function()
-    setTab(true)
-end)
-
-connect(farmTab.MouseButton1Click,function()
-    setTab(false)
-end)
-
+connect(movementTab.Activated, function() setTab(true) end)
+connect(eventTab.Activated, function() setTab(false) end)
 setTab(true)
 
--- =========================================
--- MOVEMENT: ONLY TWO VEHICLE SLIDERS
--- =========================================
-
-local function slider(parent,x,y,width,title,callback)
-    make("TextLabel",parent,{
-        Text=title,
-        Position=UDim2.fromOffset(x,y),
-        Size=UDim2.fromOffset(width-85,22),
-        BackgroundTransparency=1,
-        TextColor3=WHITE,
-        Font=Enum.Font.GothamSemibold,
-        TextSize=14,
-        TextXAlignment=Enum.TextXAlignment.Left
-    })
-
-    local valueLabel=make("TextLabel",parent,{
-        Text="1.0x",
-        Position=UDim2.fromOffset(x+width-85,y),
-        Size=UDim2.fromOffset(85,22),
-        BackgroundTransparency=1,
-        TextColor3=ORANGE,
-        Font=Enum.Font.GothamBold,
-        TextSize=14,
-        TextXAlignment=Enum.TextXAlignment.Right
-    })
-
-    local track=make("Frame",parent,{
-        Position=UDim2.fromOffset(x,y+45),
-        Size=UDim2.fromOffset(width,8),
-        BackgroundColor3=PANEL,
-        BorderSizePixel=0
-    })
-    corner(track,5)
-
-    local fill=make("Frame",track,{
-        Size=UDim2.fromScale(0,1),
-        BackgroundColor3=ORANGE,
-        BorderSizePixel=0
-    })
-    corner(fill,5)
-
-    local knob=make("Frame",track,{
-        Size=UDim2.fromOffset(19,19),
-        Position=UDim2.new(0,-9,0.5,-9.5),
-        BackgroundColor3=WHITE,
-        BorderSizePixel=0
-    })
-    corner(knob,10)
-
-    local hitbox=make("Frame",parent,{
-        Position=UDim2.fromOffset(x,y+34),
-        Size=UDim2.fromOffset(width,30),
-        BackgroundTransparency=1,
-        Active=true,
-        ZIndex=4
-    })
-
-    local function set(v)
-     v=math.clamp(
-         math.floor(v*10+0.5)/10,
-         0.1,20
-)
-
-        	local alpha=(v-0.1)/19.9
-
-        fill.Size=UDim2.fromScale(alpha,1)
-        knob.Position=UDim2.new(alpha,-9,0.5,-9.5)
-
-        valueLabel.Text=string.format("%.1fx",v)
-        callback(v)
-    end
-
-    local activeInput
-    local dragging=false
-
-    local function update(xpos)
-        if track.AbsoluteSize.X<=0 then return end
-
-        local alpha=math.clamp(
-            (xpos-track.AbsolutePosition.X)
-                /track.AbsoluteSize.X,
-            0,1
-        )
-
-        set(0.1+alpha*19.9)
-    end
-
-    connect(hitbox.InputBegan,function(input)
-        if input.UserInputType ==
-            Enum.UserInputType.MouseButton1
-            or input.UserInputType ==
-            Enum.UserInputType.Touch then
-
-            dragging=true
-            activeInput=input
-            update(input.Position.X)
-        end
+-- One pointer at a time. End a drag even if the release is outside the GUI.
+local mouse = Enum.UserInputType.MouseButton1
+local touch = Enum.UserInputType.Touch
+local drag
+local function bindDrag(target, begin)
+    connect(target.InputBegan, function(k)
+        if drag or (k.UserInputType ~= mouse and k.UserInputType ~= touch) then return end
+        local move, finish = begin(k.Position)
+        if move then drag = {input = k, move = move, finish = finish} end
     end)
-
-    connect(UIS.InputChanged,function(input)
-        if not dragging then return end
-
-        if input==activeInput
-            or (activeInput
-                and activeInput.UserInputType ==
-                    Enum.UserInputType.MouseButton1
-                and input.UserInputType ==
-                    Enum.UserInputType.MouseMovement) then
-
-            update(input.Position.X)
-        end
-    end)
-
-    connect(UIS.InputEnded,function(input)
-        if input==activeInput
-            or (activeInput
-                and activeInput.UserInputType ==
-                    Enum.UserInputType.MouseButton1
-                and input.UserInputType ==
-                    Enum.UserInputType.MouseButton1) then
-
-            dragging=false
-            activeInput=nil
-        end
-    end)
-
-    set(1)
 end
-
-slider(
-    movementPage,16,34,270,
-    "Acceleration Boost",
-    function(v)
-        C.Acceleration=v
-    end
-)
-
-slider(
-    movementPage,334,34,270,
-    "Gear Speed Boost",
-    function(v)
-        C.GearSpeed=v
-    end
-)
-
-make("TextLabel",movementPage,{
-    Text="Automatic A-Chassis detection  •  Normal steering and gear shifting",
-    Position=UDim2.fromOffset(16,126),
-    Size=UDim2.new(1,-32,0,24),
-    BackgroundTransparency=1,
-    TextColor3=GREY,
-    Font=Enum.Font.Gotham,
-    TextSize=12,
-    TextXAlignment=Enum.TextXAlignment.Left
-})
-
--- =========================================
--- AUTO FARM: THREE TOGGLES
--- =========================================
-
-local function toggleButton(x,title,enabled,callback)
-    local btn=make("TextButton",farmPage,{
-        Text=title..": "..(enabled and "ON" or "OFF"),
-        Position=UDim2.fromOffset(x,15),
-        Size=UDim2.fromOffset(194,58),
-        BackgroundColor3=enabled and ORANGE or OFF,
-        BorderSizePixel=0,
-        TextColor3=WHITE,
-        Font=Enum.Font.GothamBold,
-        TextSize=13
-    })
-    corner(btn,9)
-
-    connect(btn.MouseButton1Click,function()
-        enabled=not enabled
-
-        btn.Text=title..": "..(enabled and "ON" or "OFF")
-        btn.BackgroundColor3=enabled and ORANGE or OFF
-
-        callback(enabled)
-    end)
-
-    return btn
-end
-
-toggleButton(12,"CANDY ESP",true,function(v)
-    C.ESP=v
-
-    for _,entry in pairs(entries) do
-        if entry.billboard then
-            entry.billboard.Enabled=v
-        end
+connect(UIS.InputChanged, function(k)
+    if not drag then return end
+    local mouseMove = drag.input.UserInputType == mouse and k.UserInputType == Enum.UserInputType.MouseMovement
+    if k == drag.input or mouseMove then drag.move(k.Position) end
+end)
+connect(UIS.InputEnded, function(k)
+    if not drag then return end
+    if k == drag.input or (k.UserInputType == mouse and drag.input.UserInputType == mouse) then
+        local finish = drag.finish
+        drag = nil
+        if finish and k.UserInputState ~= Enum.UserInputState.Cancel then finish() end
     end
 end)
+connect(UIS.WindowFocusReleased, function() drag = nil end)
 
-toggleButton(217,"AUTO CLAW",false,function(v)
-    C.AutoClaw=v
-    resetClaw()
-end)
-
-toggleButton(422,"AUTO COLLECT",false,function(v)
-    C.AutoCollect=v
-
-    if not v then
-        stopCollection()
+local function place(frame,x,y)
+    local room = surface.AbsoluteSize
+    local w,h = 52,52
+    if frame == window then w,h = WIDTH*scale.Scale, HEIGHT*scale.Scale end
+    frame.Position = offset(math.clamp(x,0,math.max(0,room.X-w)), math.clamp(y,0,math.max(0,room.Y-h)))
+end
+local positioned = false
+local function layout()
+    local size = surface.AbsoluteSize
+    if size.X < 1 or size.Y < 1 then return end
+    scale.Scale = math.max(0.01, math.min(1, (size.X-10)/WIDTH, (size.Y-10)/HEIGHT))
+    if positioned then
+        place(window,window.Position.X.Offset,window.Position.Y.Offset)
     else
-        -- Refresh markers immediately. Both visible and saved count.
-        local ok,err = pcall(scanCandies)
-        if not ok then
-            warn("[Smith's Hub] Candy scan:",err)
+        place(window,(size.X-WIDTH*scale.Scale)/2,(size.Y-HEIGHT*scale.Scale)/2)
+        positioned = true
+    end
+    place(mini,mini.Position.X.Offset,mini.Position.Y.Offset)
+end
+connect(surface:GetPropertyChangedSignal("AbsoluteSize"),layout)
+local function compact(value)
+    drag = nil
+    mini.Visible = value
+    window.Visible = not value
+    layout()
+end
+local function movable(handle, destination)
+    bindDrag(handle,function(start)
+        local original = destination.Position
+        local moved = false
+        return function(p)
+            local dx,dy = p.X-start.X, p.Y-start.Y
+            if dx*dx+dy*dy > 25 then moved = true end
+            if moved then place(destination, original.X.Offset+dx, original.Y.Offset+dy) end
+        end, function()
+            if destination == mini and not moved then compact(false) end
         end
-        collectStatus="Searching visible and saved candies"
-    end
+    end)
+end
+movable(header,window)
+movable(mini,mini)
+connect(mini.Activated,function(k)
+    if k and k.UserInputType ~= mouse and k.UserInputType ~= touch then compact(false) end
+end)
+connect(minimise.Activated,function() compact(true) end)
+connect(UIS.InputBegan,function(k,processed)
+    if processed or UIS:GetFocusedTextBox() then return end
+    if k.KeyCode == Enum.KeyCode.RightShift then compact(window.Visible) end
 end)
 
-local farmInfo=make("TextLabel",farmPage,{
-    Text="VISIBLE: 0  |  SAVED: 0",
-    Position=UDim2.fromOffset(12,89),
-    Size=UDim2.new(1,-24,0,23),
-    BackgroundTransparency=1,
-    TextColor3=WHITE,
-    Font=Enum.Font.GothamSemibold,
-    TextSize=13,
-    TextXAlignment=Enum.TextXAlignment.Left
-})
-
-local collectInfo=make("TextLabel",farmPage,{
-    Text="Auto Collect: OFF",
-    Position=UDim2.fromOffset(12,119),
-    Size=UDim2.new(1,-24,0,22),
-    BackgroundTransparency=1,
-    TextColor3=GREY,
-    Font=Enum.Font.Gotham,
-    TextSize=12,
-    TextXAlignment=Enum.TextXAlignment.Left
-})
-
-local clawInfo=make("TextLabel",farmPage,{
-    Text="Auto Claw: OFF",
-    Position=UDim2.fromOffset(12,145),
-    Size=UDim2.new(1,-24,0,22),
-    BackgroundTransparency=1,
-    TextColor3=GREY,
-    Font=Enum.Font.Gotham,
-    TextSize=12,
-    TextXAlignment=Enum.TextXAlignment.Left
-})
-
--- STREAMINGENABLED NOTICE
--- Candies must stream in nearby before the ESP can discover them.
-local streamingNotice=make("TextLabel",farmPage,{
-    Name="StreamingNotice",
-    Text="STREAMING ENABLED: Get close enough to candies for them to load before they can be detected and collected.",
-    Position=UDim2.fromOffset(12,183),
-    Size=UDim2.new(1,-24,0,42),
-    BackgroundColor3=DARK,
-    BorderSizePixel=0,
-    TextColor3=GREY,
-    Font=Enum.Font.GothamMedium,
-    TextSize=11,
-    TextWrapped=true,
-    TextXAlignment=Enum.TextXAlignment.Center
-})
-corner(streamingNotice,7)
-
-connect(minimize.MouseButton1Click,function()
-    window.Visible=false
-    mini.Visible=true
-end)
-
-connect(mini.MouseButton1Click,function()
-    if not miniMoved() then
-        mini.Visible=false
-        window.Visible=true
+local function slider(x,key,title)
+    local card = box(movement,key,x,0,308,193,DARK,10)
+    label(card,"Name",16,11,209,26,title,15,WHITE)
+    local value = label(card,"Value",220,11,72,26,"",16,ORANGE,RIGHT)
+    local bar = box(card,"Track",20,59,268,8,LINE,4)
+    local fill = box(bar,"Fill",0,0,0,8,ORANGE,4)
+    local thumb = box(bar,"Thumb",0,-5,18,18,WHITE,9)
+    local hit = box(card,"DragArea",8,44,292,38)
+    hit.Active = true
+    hit.ZIndex = 3
+    label(card,"Minimum",16,79,90,16,"0.1×",12,GREY)
+    label(card,"Maximum",202,79,90,16,"20.0×",12,GREY,RIGHT)
+    local minus = button(card,"Minus",16,107,48,40,"−",PANEL,WHITE,22)
+    local plus = button(card,"Plus",244,107,48,40,"+",PANEL,WHITE,21)
+    local field = input(card,"Amount",74,107,160,40,18)
+    local tip = label(card,"Hint",8,155,292,25,"",12,GREY,CENTRE,FONT)
+    local units10 = 10
+    local function set(n)
+        units10 = math.clamp(math.floor(n+0.5),1,200)
+        local ratio = (units10-1)/199
+        local v = units10/10
+        field.Text = string.format("%.1f",v)
+        value.Text = field.Text.."×"
+        fill.Size = UDim2.fromScale(ratio,1)
+        thumb.Position = UDim2.new(ratio,-9,0,-5)
+        C[key] = v
+        gui:SetAttribute(key,v)
+        tip.Text = "Type a multiplier or drag the slider"
+        tip.TextColor3 = GREY
     end
-end)
+    connect(minus.Activated,function() set(units10-1) end)
+    connect(plus.Activated,function() set(units10+1) end)
+    connect(field.FocusLost,function(_,k)
+        if k and k.KeyCode == Enum.KeyCode.Escape then set(units10) return end
+        local n = parseTenths(field.Text)
+        set(n or units10)
+        if not n then
+            tip.Text = "Enter a number from 0.1 to 20.0"
+            tip.TextColor3 = PALE_RED
+        end
+    end)
+    bindDrag(hit,function(pos)
+        local function move(p)
+            local ratio = (p.X-bar.AbsolutePosition.X)/math.max(1,bar.AbsoluteSize.X)
+            set(1+199*math.clamp(ratio,0,1))
+        end
+        move(pos)
+        return move
+    end)
+    set(10)
+    return function() set(10) end
+end
+local resetAccel = slider(0,"Acceleration","Acceleration Boost")
+local resetGears = slider(320,"GearSpeed","Gear Speed Boost")
+local carInfo = label(movement,"Status",6,198,459,30,"Waiting for a compatible vehicle",12,GREY,LEFT,FONT)
+local reset = button(movement,"Reset",478,199,149,30,"Reset to 1.0×")
+connect(reset.Activated,function() resetAccel() resetGears() end)
+-- V15.4 movement controls. Bind only to the playtest driver's own interface.
+-- The original tune is retained while seated, including reverse and neutral.
+local function driver()
+    local avatar = player.Character
+    local humanoid = avatar and avatar:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return nil,nil,nil end
+    return avatar,humanoid,humanoid.SeatPart
+end
 
--- =========================================
--- UPDATE LOOPS
--- =========================================
-
-local hue=0
-local vehicleTimer=0
-local scanTimer=0
-local uiTimer=0
-
-connect(RS.Heartbeat,function(dt)
-    if not alive then return end
-
-    dt=math.min(dt,0.1)
-
-    hue=(hue+dt*0.17)%1
-    local rgb=Color3.fromHSV(hue,0.85,1)
-
-    border.Color=rgb
-    miniBorder.Color=rgb
-
-    if splashBorder.Parent then
-        splashBorder.Color=rgb
+local function driveController()
+    local fields = {"PeakTorque","IdleTorque","RedlineTorque","VVLTorque","E_Torque",
+        "E_RedlineTorque","T_Efficiency","S_Efficiency","Horsepower","Torque","HPLimit"}
+    local session,pending
+    local retry=0
+    local function numeric(v) return type(v)=="number" and math.abs(v)<math.huge end
+    local function restore()
+        pending=nil
+        local previous=session
+        session=nil
+        if not previous then return end
+        for key,value in pairs(previous.stock) do
+            pcall(function() previous.tune[key]=value end)
+        end
+        for i,ratio in pairs(previous.forward) do
+            pcall(function() previous.ratios[i]=ratio end)
+        end
     end
-
-    vehicleTimer += dt
-
-    if vehicleTimer>=0.05 then
-        local elapsed=vehicleTimer
-        vehicleTimer=0
-
-        local car,seat,module=findVehicle()
-
-        if not car then
-            if session or vehicleLoad then restoreVehicle() end
-        else
-            if (session and (session.car~=car or session.seat~=seat or session.module~=module))
-                or (vehicleLoad and (vehicleLoad.car~=car or vehicleLoad.seat~=seat
-                    or vehicleLoad.module~=module)) then
-                restoreVehicle()
-            end
-            if not session and not vehicleLoad then loadVehicle(car,seat,module) end
-
-            if session then
-                if session.values.Parent then
-                    local ok,err=pcall(
-                        updateVehicle,session,elapsed
-                    )
-
-                    if not ok then
-                        warn("[Smith's Hub] Vehicle:",err)
-                        restoreVehicle()
+    onClose(restore)
+    local function interface(car)
+        local fallback
+        for _,node in ipairs(playerGui:GetDescendants()) do
+            if node.Name=="A-Chassis Interface" then
+                local values=node:FindFirstChild("Values")
+                local ref=node:FindFirstChild("Car")
+                if values and values:FindFirstChild("Gear") and values:FindFirstChild("RPM") then
+                    if ref and ref:IsA("ObjectValue") then
+                        if ref.Value==car then return values end
+                    else
+                        fallback=values
                     end
-                else
-                    restoreVehicle()
                 end
             end
         end
+        return fallback
     end
-
-    scanTimer += dt
-
-    if scanTimer>=C.ScanRate then
-        scanTimer=0
-        local ok,err=pcall(scanCandies)
-
-        if not ok then
-            warn("[Smith's Hub] ESP:",err)
+    local function bind(seat)
+        if seat.Name~="DriveSeat" then carInfo.Text="Waiting for an A-Chassis driver seat" return end
+        local car,module=seat.Parent,nil
+        while car and car~=workspace do
+            module=car:FindFirstChild("A-Chassis Tune")
+            if module and module:IsA("ModuleScript") then break end
+            car = car.Parent
         end
-    end
-
-    uiTimer += dt
-
-    if uiTimer>=0.2 then
-        uiTimer=0
-
-        farmInfo.Text=string.format(
-            "VISIBLE CANDIES: %d  |  SAVED: %d",
-            visibleCount,
-            savedCount
-        )
-
-        collectInfo.Text=collectStatus
-
-        clawInfo.Text=
-            (C.AutoClaw or C.AutoCollect)
-            and clawStatus
-            or "Auto Claw: OFF"
-    end
-end)
-
--- INDEPENDENT AUTO-COLLECT LOOP
--- Not gated by vehicle or ESP update logic.
-local collectionTimer = 0
-connect(RS.Heartbeat,function(dt)
-    if not alive or not C.AutoCollect then
-        collectionTimer = 0
-        return
-    end
-
-    collectionTimer += math.min(dt,0.1)
-    if collectionTimer < 0.25 then return end
-    collectionTimer = 0
-
-    if collectionBusy then return end
-    collectionBusy = true
-    local ok,err = pcall(collectionStep)
-    collectionBusy = false
-    if not alive then return end
-    if not ok then
-        collectStatus = "Auto Collect ERROR"
-        warn("[Smith's Hub] Collection:",err)
-    end
-end)
-
-connect(RS.RenderStepped,function()
-    if not alive then return end
-
-    if C.AutoCollect then pcall(observeEvidence) end
-    if C.AutoClaw or C.AutoCollect then
-        local ok,err=pcall(clawStep)
-
-        if not ok then
-            clawStatus="Claw error: "..tostring(err)
-        end
-    end
-end)
-
--- =========================================
--- CLEANUP
--- =========================================
-
-local function unload(fromGui)
-    if not alive then return end
-    alive=false
-
-    stopCollection()
-    restoreVehicle()
-
-    for _,c in ipairs(connections) do
-        pcall(function()
-            c:Disconnect()
+        if not car or car==workspace or not module then carInfo.Text="This vehicle has no A-Chassis tune" return end
+        local values=interface(car)
+        if not values then carInfo.Text="Waiting for the A-Chassis interface" return end
+        local job={seat=seat}
+        pending=job
+        task.spawn(function()
+            local ok,tune=pcall(require,module)
+            if not alive or pending~=job then return end
+            pending=nil
+            if seat~=select(3,driver()) or not values.Parent or not module.Parent then return end
+            if not ok or type(tune)~="table" or type(tune.Ratios)~="table"
+                or (table.isfrozen and (table.isfrozen(tune) or table.isfrozen(tune.Ratios))) then
+                carInfo.Text="Incompatible or read-only tune"
+                return
+            end
+            local stock,forward,neutral={},{},false
+            for _,name in ipairs(fields) do
+                if numeric(tune[name]) then stock[name]=tune[name] end
+            end
+            for index,value in ipairs(tune.Ratios) do
+                if not numeric(value) then return end
+                if neutral then forward[index]=value elseif math.abs(value)<0.00001 then neutral=true end
+            end
+            if not next(stock) or not next(forward) then carInfo.Text="Unrecognised A-Chassis layout" return end
+            if numeric(tune.SpeedLimit) then stock.SpeedLimit=tune.SpeedLimit end
+            session={seat=seat,values=values,module=module,tune=tune,stock=stock,
+                forward=forward,ratios=tune.Ratios,factor=1}
+            carInfo.Text=car.Name:sub(1,32).."   /   A-Chassis"
         end)
     end
-
-    clearMarkers()
-    if not fromGui then gui:Destroy() end
-
-    if ENV.SmithHubV154Unload==unload then
-        ENV.SmithHubV154Unload=nil
+    local function readValue(folder,name,fallback)
+        local obj=folder:FindFirstChild(name) or (fallback and folder:FindFirstChild(fallback))
+        if obj and (obj:IsA("NumberValue") or obj:IsA("IntValue")) then return obj.Value end
+        return 0
     end
+    local function advance(dt)
+        local _,_,seat=driver()
+        local s=session
+        if (pending and pending.seat~=seat) or (s and (s.seat~=seat or not s.module.Parent
+            or not s.values.Parent or s.tune.Ratios~=s.ratios)) then
+            restore()
+            s=nil
+            retry=0
+        end
+        if C.Acceleration==1 and C.GearSpeed==1 then
+            if s or pending then restore() end
+            carInfo.Text="Stock settings   /   Both multipliers at 1.0×"
+            return
+        end
+        if not seat then carInfo.Text="Enter a compatible A-Chassis vehicle" return end
+        if not s then
+            retry=retry-dt
+            if not pending and retry<=0 then retry=0.5 bind(seat) end
+            return
+        end
+        local up=readValue(s.values,"Gear")>0 and readValue(s.values,"InputThrottle","Throttle")>0.05
+            and readValue(s.values,"InputBrake","Brake")<0.1
+        local target=up and C.Acceleration or 1
+        s.factor=s.factor+(target-s.factor)*math.clamp(dt*8,0,1)
+        for name,value in pairs(s.stock) do
+            if name=="SpeedLimit" then
+                s.tune[name]=value>0 and value*C.GearSpeed or value
+            elseif name=="HPLimit" and value<=0 then
+                s.tune[name]=value
+            else
+                s.tune[name]=value*s.factor
+            end
+        end
+        for index,value in pairs(s.forward) do s.ratios[index]=value/C.GearSpeed end
+    end
+    return function(dt)
+        local ok,why=pcall(advance,dt)
+        if not ok then
+            restore()
+            retry=2
+            carInfo.Text="Tune restored. Check Studio Output."
+            warn("[Smith's Hub] Vehicle test",why)
+        end
+    end
+end
+local tickDrive=driveController()
 
-    print("[SMITH'S HUB V15.4] Unloaded")
+-- AUTO FARM. Fixed Studio waypoints are independent of streamed models.
+local metadata=box(event,"Progress",0,0,628,57,DARK,8)
+local headline=label(metadata,"Counter",14,5,363,27,"Waiting for the quest counter",15,WHITE)
+local remaining=label(metadata,"Remaining",379,5,235,27,"",12,GREY,RIGHT)
+local track=box(metadata,"Track",14,38,600,7,LINE,4)
+local bar=box(track,"Progress",0,0,0,7,CYAN,4)
+local markerToggle=button(event,"VehicleESP",0,67,308,47,"Vehicle ESP    /    OFF",PANEL,WHITE,14)
+local auto=button(event,"AutoDeliver",320,67,308,47,"Auto Deliver    /    OFF",PANEL,WHITE,14)
+local message=label(event,"Status",4,118,620,30,"Ready. Start on foot with the quest active.",13,GREY,CENTRE,FONT)
+local historyCard=box(event,"History",0,153,628,75,DARK,8)
+label(historyCard,"Title",12,5,142,36,"Delivered IDs",13)
+local history=input(historyCard,"Confirmed",137,8,476,32,13)
+history.Text=writeIDs(marked,true)
+history.TextTruncate=Enum.TextTruncate.AtEnd
+history.ClipsDescendants=true
+local originalIDs=writeIDs(marked)
+gui:SetAttribute("CheckedIDs",originalIDs)
+history.PlaceholderText="Optional • enter earlier IDs, e.g. 19, 21"
+local note=label(historyCard,"Info",12,42,603,27,"",12,GREY,LEFT,FONT)
+local function status(text,color)
+    if alive then message.Text=text message.TextColor3=color or GREY end
+end
+local function questCount()
+    local q=playerGui:FindFirstChild("EventQuest")
+    local p=q and q:FindFirstChild("Panel")
+    local body=p and p:FindFirstChild("Content")
+    local obj=body and body:FindFirstChild("CollectedText")
+    if obj and (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) then
+        return parseCounter(obj.Text)
+    end
+    return nil
 end
 
-ENV.SmithHubV154Unload=unload
-
-connect(close.MouseButton1Click,function() unload() end)
-connect(gui.Destroying,function() unload(true) end)
-connect(Player.CharacterRemoving,function()
-    if currentTarget then currentTarget.nextAttempt=os.clock()+C.TargetRetryDelay end
-    stopCollection()
-    resetClaw()
-    restoreVehicle()
+local pins={}
+local function removePin(id)
+    local item=pins[id]
+    if item then
+        item.gui:Destroy()
+        item.anchor:Destroy()
+        pins[id]=nil
+    end
+end
+local function clearPins()
+    for i=1,TOTAL do removePin(i) end
+end
+onClose(clearPins)
+local function addPin(id)
+    local loc=spots[id]
+    local pos=Vector3.new(loc[1],loc[2],loc[3])
+    local anchor=make("Attachment",workspace.Terrain,{Name="StudioCarPoint"..id})
+    anchor.WorldPosition=pos+Vector3.new(0,6,0)
+    local tag=make("BillboardGui",playerGui,{
+        Name="StudioVehicle"..id,Adornee=anchor,Size=offset(136,44),AlwaysOnTop=true,
+        LightInfluence=0,MaxDistance=100000,Enabled=true
+    })
+    local badge=box(tag,"Badge",2,2,132,40,BG,8)
+    badge.BackgroundTransparency=0.12
+    outline(badge,ORANGE,1)
+    label(badge,"Title",0,0,132,21,string.format("VEHICLE %02d",id),13,ORANGE,CENTRE)
+    local distance=label(badge,"Distance",0,19,132,19,"",12,WHITE,CENTRE,FONT)
+    pins[id]={anchor=anchor,gui=tag,text=distance,pos=pos}
+end
+local function updateDistances()
+    if not C.ESP then return end
+    local avatar=player.Character
+    local root=avatar and avatar:FindFirstChild("HumanoidRootPart")
+    for _,pin in pairs(pins) do
+        pin.text.Text=root and string.format("%.0f studs",(root.Position-pin.pos).Magnitude) or "Location saved"
+    end
+end
+local lastSeen
+local function updateMarkers()
+    for id=1,TOTAL do
+        if C.ESP and not marked[id] and lastSeen~=TOTAL then
+            if not pins[id] then addPin(id) end
+        else removePin(id) end
+    end
+    markerToggle.Text=C.ESP and "Vehicle ESP    /    ON" or "Vehicle ESP    /    OFF"
+    markerToggle.BackgroundColor3=C.ESP and ORANGE or PANEL
+    markerToggle.TextColor3=C.ESP and BG or WHITE
+    updateDistances()
+end
+local function refreshQuest()
+    local n=questCount()
+    if n and n~=lastSeen then
+        local _,known=writeIDs(marked)
+        if (lastSeen and n<lastSeen) or n<known then
+            marked={}
+            history.Text=""
+            gui:SetAttribute("CheckedIDs","")
+            status("Quest total decreased. Cleared the old ID list.",ORANGE)
+        end
+        lastSeen=n
+        updateMarkers()
+    end
+    local _,total=writeIDs(marked)
+    if lastSeen then
+        headline.Text=string.format("Vehicles delivered: %d/%d", lastSeen,TOTAL)
+        remaining.Text=n and string.format("%d remaining     •     %.0f%%",TOTAL-n,100*n/TOTAL) or "Last seen • waiting for quest"
+        bar.Size=UDim2.fromScale(lastSeen/TOTAL,1)
+        bar.BackgroundColor3=n and (n==TOTAL and MINT or CYAN) or ORANGE
+    else
+        headline.Text="Waiting for the quest counter"
+        remaining.Text="Open the event panel"
+    end
+    if n==TOTAL then note.Text="All 30 deliveries confirmed by the quest counter."
+    elseif n and n>total then
+        note.Text=string.format("Missing %d delivered ID%s. Add them here to hide their markers.",n-total,n-total==1 and "" or "s")
+    else
+        note.Text=string.format("%d confirmed IDs    •    Markers clear after a verified delivery.",total)
+    end
+    return n
+end
+local function saveMarks()
+    local ids=writeIDs(marked)
+    history.Text=writeIDs(marked,true)
+    gui:SetAttribute("CheckedIDs",ids)
+    updateMarkers()
+    refreshQuest()
+end
+local run
+connect(history.FocusLost,function(_,k)
+    if run or (k and k.KeyCode==Enum.KeyCode.Escape) then history.Text=writeIDs(marked,true) return end
+    if history.Text==writeIDs(marked,true) then return end
+    local ids=readIDs(history.Text)
+    local n=questCount()
+    local total=0
+    if ids then local _,size=writeIDs(ids) total=size end
+    if not ids or total>(n or 0) then
+        history.Text=writeIDs(marked,true)
+        status("Enter IDs 1–30, up to the number confirmed by the quest.",ORANGE)
+        return
+    end
+    marked=ids
+    saveMarks()
+    status("ID list updated. The game counter is unchanged.",MINT)
+end)
+connect(markerToggle.Activated,function()
+    C.ESP=not C.ESP
+    updateMarkers()
 end)
 
-print("[SMITH'S HUB V15.4] Loaded")
+-- Native Studio integration test, scoped to its own test suite. Registration and
+-- dispatch require Studio TestService. Never clear another developer's tests.
+local function updateRunButton()
+    auto.Text=not run and "Auto Deliver    /    OFF" or
+        (run.cancelled and "Stopping…" or "Auto Deliver    /    ON")
+    auto.BackgroundColor3=run and ORANGE or PANEL
+    auto.TextColor3=run and BG or WHITE
+    history.TextEditable=not run
+end
+local function dropKey(job)
+    if not job or not job.keyDown then return true end
+    local ok=pcall(function() job.input:SendKey(false,Enum.KeyCode.E,false) end)
+    if ok then job.keyDown=false end
+    return ok
+end
+local function stop(reason)
+    if not run then return end
+    run.cancelled=true
+    if not dropKey(run) then warn("[Smith's Hub] Studio could not release the test input.") end
+    if alive then
+        status(reason or "Stopped. Unconfirmed markers retained.",ORANGE)
+        updateRunButton()
+    end
+end
+onClose(stop)
+connect(player.CharacterRemoving,function() stop("Test stopped on respawn.") end)
+connect(UIS.WindowFocusReleased,function()
+    if run then stop("Studio lost focus. Delivery checks stopped.") end
+end)
+
+-- Use one parameterised test per Studio session. Drop its callback on
+-- unload so the Studio registry does not keep the interface or avatar alive.
+local function checkDelivery(test,context)
+    local job=run
+    if not (alive and job and job.id and job.armed and not job.cancelled) then
+        context:Skip("This test needs an active Studio UI request.")
+        return
+    end
+    local id=job.id
+    job.armed=false
+    local char,hum,seat=driver()
+    local before=questCount()
+    local function stillTesting()
+        return alive and run==job and not job.cancelled and player.Character==char
+            and Tests.Enabled and RunService:IsStudio() and hum and hum.Health>0
+    end
+    local function waitFor(seconds)
+        local untilTime=os.clock()+seconds
+        while os.clock()<untilTime do
+            if not stillTesting() then return false end
+            task.wait(math.min(0.05,math.max(0,untilTime-os.clock())))
+        end
+        return stillTesting()
+    end
+    local function failed(messageText)
+        job.reason=messageText
+        test:Check(false,true,messageText)
+    end
+    local function stage(line)
+        status(("Car %02d    •    %s"):format(id,line),CYAN)
+    end
+
+    if not char or not hum or seat then return failed("Start on foot with an active character.") end
+    if before==nil or before~=job.expected or before>=TOTAL then
+        return failed("Quest total unavailable or changed before pickup.")
+    end
+    local events=workspace:FindFirstChild("EVENTS")
+    local quest=events and events:FindFirstChild("Christmas 2026")
+    if not quest then return failed("Christmas 2026 is not present in this test place.") end
+    if not stillTesting() then return end
+    test:Require(Tests.Enabled,true,"A Studio playtest must be active")
+    local spot=spots[id]
+    stage("Waiting at pickup")
+    -- MoveTo uses the Studio test character's collision clearance.
+    char:MoveTo(Vector3.new(spot[1],spot[2],spot[3]))
+    if not waitFor(delayAtCar) then return end
+    local props=quest:FindFirstChild("Props")
+    local vehicle=props and props:FindFirstChild(tostring(id))
+    if not vehicle or not vehicle:IsA("Model") then
+        job.skipped=true
+        context:Skip("No vehicle here. The marker stays available.")
+        return
+    end
+    local expectedSeat=vehicle:FindFirstChild("DriveSeat",true)
+    if not expectedSeat or not expectedSeat:IsA("VehicleSeat") or expectedSeat.Occupant then
+        return failed("The test vehicle has no available driver seat.")
+    end
+    if UIS:GetFocusedTextBox() or UIS:IsKeyDown(Enum.KeyCode.E) or hum.SeatPart then
+        return failed("Clear keyboard focus and start on foot.")
+    end
+    if questCount()~=before then return failed("Counter changed before entry.") end
+    stage("Holding E for 2 seconds")
+    job.input:SendKey(true,Enum.KeyCode.E,false)
+    job.keyDown=true
+    local held=waitFor(holdTime)
+    if not dropKey(job) then return failed("Studio did not release E.") end
+    if not held or not waitFor(waitOnceSeated) then return end
+    if hum.SeatPart~=expectedSeat or expectedSeat.Occupant~=hum or not expectedSeat:IsDescendantOf(vehicle) then
+        return failed("Entry was not confirmed in the expected seat.")
+    end
+    if questCount()~=before then return failed("Counter changed before drop-off.") end
+    test:Require(hum.SeatPart==expectedSeat,true,"Check the Studio driver seat")
+    stage("Checking delivery total")
+    local pivot=vehicle:GetPivot()
+    vehicle:PivotTo(CFrame.new(depot[1],depot[2],depot[3])*pivot.Rotation)
+    if not waitFor(delayAtDepot) then return end
+    local after=questCount()
+    -- The nominal delay is 2 s. Allow a late UI to recover without
+    -- starting a second test or crediting a subsequent car by mistake.
+    local deadline=os.clock()+4
+    while (after==nil or after==before) and os.clock()<deadline do
+        if not waitFor(0.1) then return end
+        after=questCount()
+    end
+    if not stillTesting() then return end
+    if after~=before+1 then
+        return failed("Expected exactly one more delivery. Check the counter.")
+    end
+    test:Check(after,before+1,"Exactly one quest delivery")
+    job.confirmed=after
+end
+local deliveryTest
+local function setupChecks()
+    assert(Tests.Enabled,"TestService requires a running Studio playtest")
+    local suiteName="SmithsHub_Client_"..Http:GenerateGUID(false)
+    local suite=Tests:RegisterSuite(suiteName,{TimeoutSec=30})
+    local dispatch=checkDelivery
+    onClose(function() dispatch=nil end)
+    deliveryTest=suite:RegisterTest("Christmas delivery",function(test,context)
+        if dispatch then return dispatch(test,context) end
+        context:Skip("The Studio panel has been unloaded.")
+    end)
+end
+local function beginChecks()
+    if not alive then return end
+    local start=refreshQuest()
+    if not start then status("Open the event panel so the counter can be read.",ORANGE) return end
+    if start==TOTAL then status("All 30 vehicles have already been delivered.",MINT) return end
+    local avatar,hum,seat=driver()
+    if not avatar or not hum or seat then status("Start the check on foot.",ORANGE) return end
+    local ok,value=pcall(function()
+        if not deliveryTest then setupChecks() end
+        return UIS:CreateVirtualInput()
+    end)
+    if not alive or run then return end
+    if not ok or not value then
+        warn("[Smith's Hub] Studio test services unavailable",value)
+        status("Studio testing input unavailable. See Output.",ORANGE)
+        return
+    end
+    local job={expected=start,input=value,cancelled=false,keyDown=false}
+    run=job
+    updateRunButton()
+    task.spawn(function()
+        local success,problem=pcall(function()
+            for id=1,TOTAL do
+                if not alive or run~=job or job.cancelled or job.expected==TOTAL then break end
+                if not marked[id] then
+                    job.id,job.skipped,job.confirmed,job.reason=id,false,nil,nil
+                    job.armed=true
+                    local result=Tests:RunTestsAsync({TestId=deliveryTest.TestId})
+                    job.armed=false
+                    dropKey(job)
+                    if job.cancelled or not alive or run~=job then break end
+                    if job.confirmed==job.expected+1 and result.Status==Enum.TestRunStatus.Pass then
+                        job.expected=job.confirmed
+                        marked[id]=true
+                        saveMarks()
+                    elseif not job.skipped then
+                        status(("Car %02d    •    %s"):format(id,job.reason or "Test failed. See Output."),ORANGE)
+                        return
+                    end
+                end
+            end
+            if not job.cancelled then
+                if job.expected==TOTAL then status("Quest complete. All 30 deliveries confirmed.",MINT)
+                else status("Pass finished. Unconfirmed locations are still marked.",ORANGE) end
+            end
+        end)
+        job.armed=false
+        dropKey(job)
+        if run==job then
+            run=nil
+            if alive then
+                updateRunButton()
+                if not success then
+                    status("Studio stopped the test. Check Output.",ORANGE)
+                    warn("[Smith's Hub] Delivery test",problem)
+                end
+            end
+        end
+    end)
+end
+connect(auto.Activated,function()
+    if run then stop() else beginChecks() end
+end)
+
+-- V15.4-style intro. The counter is already active while the animation plays.
+local welcome = button(window,"WelcomeOverlay",0,0,WIDTH,HEIGHT,"",BG)
+welcome.AutoButtonColor = false
+welcome.ZIndex = 10
+brand(welcome,286,48,88)
+label(welcome,"Welcome",0,146,WIDTH,39,"WELCOME TO SMITH'S HUB",25,WHITE,CENTRE)
+label(welcome,"Event",0,191,WIDTH,24,"YOUNG STREET, ONTARIO    /    CHRISTMAS 2026",13,CYAN,CENTRE)
+local line = box(welcome,"Line",150,246,360,5,PANEL,3)
+local sweep = box(line,"Sweep",0,0,0,5,ORANGE,3)
+label(welcome,"Skip",0,271,WIDTH,27,"Click to skip",12,GREY,CENTRE,FONT)
+local function reveal()
+    welcome.Visible = false
+end
+connect(welcome.Activated,reveal)
+if WELCOME_SECONDS <= 0 then reveal() end
+
+local elapsed, refresh, animation = 0,0,0
+connect(RunService.Heartbeat,function(dt)
+    if not alive then return end
+    if gui.Parent ~= playerGui then dispose() return end
+    tickDrive(dt)
+    elapsed, refresh, animation = elapsed+dt, refresh+dt, animation+dt
+    if refresh >= 0.25 then
+        refresh = refresh % 0.25
+        refreshQuest()
+        updateDistances()
+    end
+    if animation >= 1/24 then
+        animation = 0
+        local rgb = Color3.fromHSV((elapsed*0.08+0.075)%1,0.78,1)
+        if mini.Visible then miniBorder.Color = rgb else border.Color = rgb end
+        if welcome.Visible then
+            local f = math.min(1,elapsed/math.max(0.01,WELCOME_SECONDS))
+            sweep.Size = UDim2.fromScale(f,1)
+            sweep.BackgroundColor3 = rgb
+            if f >= 1 then reveal() end
+        end
+    end
+end)
+gui.Parent = playerGui
+layout()
+refreshQuest()
+updateMarkers()
+updateRunButton()
+task.spawn(loadLogo)
