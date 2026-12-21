@@ -1595,7 +1595,7 @@ local function deliveryStep(now)
         job.due=now+C.PickupDelay
         job.deadline=job.due+3
         status(string.format("Vehicle %02d   •   Waiting at pickup",job.id))
-        travel(job.character, spots[job.id] + Vector3.new(0, 5, 0))
+        travel(job.character, spots[job.id] + Vector3.new(0, 15, 0))
         return
     end
 
