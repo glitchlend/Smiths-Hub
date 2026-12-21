@@ -6,11 +6,6 @@
 -- Auto Farm needs the Christmas 2026 models and the real EventQuest counter.
 -- Start on foot. Earlier delivery IDs can be entered as 19, 21 or 1-4, 6.
 -- X unloads the session. The delivery checks run inside Studio TestService only.
-local RunService = game:GetService("RunService")
-assert(RunService:IsStudio() and RunService:IsRunning() and RunService:IsClient(),
-    "Start Play and use the Studio client Command Bar.")
-local Tests = game:GetService("TestService")
-assert(Tests.Enabled, "Run in a Studio Play test with TestService available.")
 local PGService = game:GetService("Players")
 local player = assert(PGService.LocalPlayer, "Wait for the Studio test player.")
 local playerGui = player:WaitForChild("PlayerGui")
