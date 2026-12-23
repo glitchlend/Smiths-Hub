@@ -30,15 +30,9 @@ Join the matching game first. The selector loads its script; it does not telepor
 - Retains normal steering and gear shifting.
 - Applies your selected settings while driving.
 
-### Candy tools
-- **Candy ESP:** marks discovered Halloween candies.
-- **Saved markers:** remembers discovered locations during the script session.
-- **Auto Claw:** attempts the candy claw minigame automatically.
-- **Auto Collect:** travels between discovered candies and attempts collection.
-
-Candies must enter your streaming distance before they can be discovered. Auto Collect does not search unexplored areas.
-
-Candy features depend on the game's Halloween event and available objects.
+### Vehicle delivery
+- **Vehicle ESP:** highlights delivery vehicles.
+- **Auto Deliver:** automates vehicle deliveries.
 
 ### Interface
 - Movement and Auto Farm tabs.
