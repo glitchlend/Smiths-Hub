@@ -2,7 +2,7 @@
 -- github.com/glitchlend/Smiths-Hub
 -- YSO, based on V15.4 (974fc9b). Original A-Chassis logic and logo loader.
 -- Movement: sliders and decimal entry from 0.1x to 20.0x
--- Auto Farm: Vehicle ESP, Auto Deliver and Auto Claim Rewards
+-- Auto Farm: Vehicle ESP and Auto Deliver
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -44,7 +44,6 @@ local C = {
 
     ESP = false,
     AutoDeliver = false,
-    AutoClaimRewards = false,
     PickupDelay = 2,
     HoldSeconds = 2,
     SeatDelay = 0.5,
@@ -1087,11 +1086,11 @@ end
 -- AUTO FARM: CHRISTMAS 2026
 -- =========================================
 
-local function toggleButton(x,title,y,height)
+local function toggleButton(x,title)
     local btn=make("TextButton",farmPage,{
         Text=title.."  •  OFF",
-        Position=UDim2.fromOffset(x,y or 15),
-        Size=UDim2.fromOffset(296,height or 58),
+        Position=UDim2.fromOffset(x,15),
+        Size=UDim2.fromOffset(296,58),
         BackgroundColor3=OFF,
         BorderSizePixel=0,
         TextColor3=WHITE,
@@ -1112,7 +1111,7 @@ local autoButton,showAuto=toggleButton(320,"AUTO DELIVER")
 local farmInfo=make("TextLabel",farmPage,{
     Name="DeliveryCount",
     Text="Waiting for the event counter",
-    Position=UDim2.fromOffset(12,81),
+    Position=UDim2.fromOffset(12,91),
     Size=UDim2.fromOffset(388,24),
     BackgroundTransparency=1,
     TextColor3=WHITE,
@@ -1122,7 +1121,7 @@ local farmInfo=make("TextLabel",farmPage,{
 })
 local remainingInfo=make("TextLabel",farmPage,{
     Text="",
-    Position=UDim2.fromOffset(402,81),
+    Position=UDim2.fromOffset(402,91),
     Size=UDim2.fromOffset(214,24),
     BackgroundTransparency=1,
     TextColor3=GOLD,
@@ -1131,7 +1130,7 @@ local remainingInfo=make("TextLabel",farmPage,{
     TextXAlignment=Enum.TextXAlignment.Right
 })
 local progress=make("Frame",farmPage,{
-    Position=UDim2.fromOffset(12,110),
+    Position=UDim2.fromOffset(12,127),
     Size=UDim2.fromOffset(604,8),
     BackgroundColor3=PANEL,
     BorderSizePixel=0
@@ -1146,8 +1145,8 @@ corner(progressBar,4)
 local collectInfo=make("TextLabel",farmPage,{
     Name="DeliveryStatus",
     Text="Start Auto Deliver on foot. The event counter confirms each delivery.",
-    Position=UDim2.fromOffset(12,128),
-    Size=UDim2.fromOffset(604,38),
+    Position=UDim2.fromOffset(12,158),
+    Size=UDim2.fromOffset(604,48),
     BackgroundColor3=DARK,
     BorderSizePixel=0,
     TextColor3=GREY,
@@ -1156,273 +1155,6 @@ local collectInfo=make("TextLabel",farmPage,{
     TextWrapped=true
 })
 corner(collectInfo,7)
-
--- Free rewards have their own switch and status. Never select tabs, change
--- visibility or press a button outside the three reward lists.
-local function setupRewards()
-    local switch,paint=toggleButton(12,"AUTO CLAIM REWARDS",178,46)
-    switch.Name="AutoClaimRewards"
-    local caption="Tasks   •   Playtime   •   Daily"
-    local info=make("TextLabel",farmPage,{
-        Name="RewardsStatus",Text=caption,
-        Position=UDim2.fromOffset(320,178),Size=UDim2.fromOffset(296,46),
-        BackgroundColor3=DARK,BorderSizePixel=0,TextColor3=GREY,
-        Font=Enum.Font.GothamMedium,TextSize=13,TextWrapped=true
-    })
-    corner(info,8)
-
-    local function show(text,colour)
-        info.Text=text
-        info.TextColor3=colour or GREY
-    end
-
-    local function visible(obj)
-        return obj and obj:IsA("GuiObject") and obj.Visible
-    end
-
-    local function textOf(obj)
-        if not visible(obj) or not (obj:IsA("TextButton") or obj:IsA("TextLabel"))
-            or obj.TextTransparency==1 then return "" end
-        local text=obj.ContentText or obj.Text or ""
-        return (text:lower():gsub("<[^>]*>",""):gsub("%s+"," "):match("^%s*(.-)%s*$"))
-    end
-
-    local function offered(text)
-        text=text:gsub("[!%.]+$",""):gsub("^click to ",""):gsub("^tap to ","")
-        return text=="collect" or text=="claim" or text=="claim now" or text=="collect now"
-            or text=="claim reward" or text=="collect reward"
-    end
-
-    local function available(item)
-        if not visible(item) or item.Interactable==false then return false end
-        for _,key in ipairs({"Locked","Lock","Tick","Claimed"}) do
-            if visible(item:FindFirstChild(key)) then return false end
-        end
-        return true
-    end
-
-    local function buttonReady(obj)
-        return obj and obj:IsA("GuiButton") and obj.Active and available(obj)
-    end
-
-    -- Incomplete tasks can still say CLAIM. Check the actual progress too,
-    -- including labels like "0 / 30 min" and "0.4 / 7.0 km".
-    local function taskClaim(row)
-        if not available(row) then return end
-        local button=row:FindFirstChild("Claim")
-        if not buttonReady(button) then return end
-        local title=textOf(button)
-        local complete=false
-        for _,label in ipairs(row:GetDescendants()) do
-            local text=textOf(label)
-            if text~="" then
-                local done,total=text:gsub(",",""):match("(%d+%.?%d*)%s*%a*%s*/%s*(%d+%.?%d*)")
-                if done then
-                    if tonumber(total)<=0 or tonumber(done)<tonumber(total) then return end
-                    complete=true
-                elseif title=="" and label:IsDescendantOf(button) then
-                    title=text
-                end
-            end
-        end
-        if offered(title) or (complete and title=="") then return button end
-    end
-
-    local function playtimeClaim(step)
-        if not visible(step) or visible(step:FindFirstChild("Tick")) then return end
-        local left=textOf(step:FindFirstChild("Left"))
-        -- A hidden Left may still contain the last countdown. A visible
-        -- countdown blocks the step even if its Claim label has appeared.
-        if left~="" and not offered(left) then
-            local clock=left:match("(%d+:%d+[:%d]*)")
-            if not clock or clock:find("[1-9]") then return nil,clock end
-        end
-        if buttonReady(step) and (offered(textOf(step:FindFirstChild("Claim"))) or offered(left)) then
-            return step
-        end
-    end
-
-    local function dailyClaim(days)
-        -- The server advances the streak. Past days can also be unlocked.
-        -- Accept only the numbered tile advertising collection right now.
-        local ready
-        for _,tile in ipairs(days:GetChildren()) do
-            local day=tile.Name:match("^%d%d?$") and tonumber(tile.Name)
-            if day and day>=1 and day<=30 and buttonReady(tile) then
-                local locked=tile:FindFirstChild("Locked")
-                if locked and not locked.Visible and offered(textOf(tile:FindFirstChild("CollectText"))) then
-                    if ready then return nil,"Waiting for one daily reward" end
-                    ready=tile
-                end
-            end
-        end
-        return ready
-    end
-
-    local function scan(panel)
-        local list={}
-        local function add(name,button,tab)
-            if button then
-                list[#list+1]={name=name,button=button,tab=tab}
-            end
-        end
-        local daily=panel:FindFirstChild("Daily")
-        local days=daily and daily:FindFirstChild("Days")
-        local hint
-        if days then
-            local day,reason=dailyClaim(days)
-            if day then add("Day "..tonumber(day.Name),day,"Daily") end
-            hint=reason
-        end
-        local playtime=panel:FindFirstChild("Playtime")
-        if playtime then
-            for i=1,6 do
-                local button,clock=playtimeClaim(playtime:FindFirstChild("Step"..i))
-                add("Playtime "..i,button,"Playtime")
-                if clock and not hint then hint="Next playtime reward in "..clock end
-            end
-        end
-        local tasks=panel:FindFirstChild("Tasks")
-        if tasks then
-            for i=1,4 do
-                add("Task "..i,taskClaim(tasks:FindFirstChild("Task"..i)),"Tasks")
-            end
-        end
-        if not (days or playtime or tasks) then hint="Open Rewards to load the lists" end
-        return list,hint
-    end
-
-    -- A direct button signal doesn't move the pointer or switch tabs.
-    -- If unavailable, use Roblox's virtual input only on a visible button
-    -- after a hit test. Never send a click to a guessed screen position.
-    local virtual
-    local function visiblePoint(button)
-        if UIS:GetFocusedTextBox() or UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return end
-        local parent=button.Parent
-        while parent and parent~=PG do
-            if parent:IsA("GuiObject") and (not parent.Visible or not parent.Interactable) then return end
-            if parent:IsA("ScreenGui") and not parent.Enabled then return end
-            parent=parent.Parent
-        end
-        if parent~=PG then return end
-        local size=button.AbsoluteSize
-        if size.X<2 or size.Y<2 then return end
-        local pos=button.AbsolutePosition
-        local x,y=math.floor(pos.X+size.X/2),math.floor(pos.Y+size.Y/2)
-        for _,overlay in ipairs({window,mini}) do
-            if overlay.Visible then
-                local p,s=overlay.AbsolutePosition,overlay.AbsoluteSize
-                if x>=p.X and x<p.X+s.X and y>=p.Y and y<p.Y+s.Y then return end
-            end
-        end
-        for _,obj in ipairs(PG:GetGuiObjectsAtPosition(x,y)) do
-            if obj==button then return Vector2.new(x,y) end
-            if not obj:IsDescendantOf(button) or obj:IsA("GuiButton") or obj.Active then return end
-        end
-    end
-
-    local function sendClick(point)
-        if not virtual then
-            local input=UIS:CreateVirtualInput()
-            if not input then return false end
-            input.ScreenInsets=Enum.ScreenInsets.CoreUISafeInsets
-            virtual=input
-        end
-        virtual:SendMouseButton(point,Enum.UserInputType.MouseButton1,true,0)
-        virtual:SendMouseButton(point,Enum.UserInputType.MouseButton1,false,0)
-        return true
-    end
-
-    local attempts={}
-    local nextScan=0
-    local toggleInput
-    local visibleOnly=false
-    local function checkRewards(now)
-        local rewards=PG:FindFirstChild("Rewards")
-        local panel=rewards and rewards:FindFirstChild("Panel")
-        if not panel then return show("Open Rewards to load the lists",GOLD) end
-        local list,hint=scan(panel)
-        local direct=not visibleOnly and type(firesignal)=="function"
-        local current={}
-        local candidate,waiting,blocked,point
-        for _,item in ipairs(list) do
-            local state=attempts[item.name]
-            if not state or state.button~=item.button then
-                state={button=item.button,since=now,tries=0}
-            end
-            current[item.name]=state
-            -- Require two consecutive observations. Give the game time to
-            -- change the tile before trying a different button event once.
-            if state.tries==0 or (direct and state.tries==1 and now-state.sent>=6) then
-                if now>state.since and not candidate then
-                    if not direct then point=visiblePoint(item.button) end
-                    if direct or point then candidate=item
-                    else blocked=blocked or item.tab end
-                end
-            elseif state.sent then
-                waiting=waiting or (item.name..(now-state.sent<6 and "   •   Waiting for update" or "   •   No update yet"))
-            end
-        end
-        attempts=current
-        if not candidate then
-            if blocked then return show("Open Rewards and show "..blocked,GOLD) end
-            if waiting then return show(waiting,GOLD) end
-            if #list>0 then return show("Checking "..list[1].name.."…",GOLD) end
-            return show(hint or "Waiting for rewards",MINT)
-        end
-
-        local state=current[candidate.name]
-        local target=candidate.button
-        state.tries=state.tries+1
-        state.sent=now
-        show("Claiming "..candidate.name.."…",GOLD)
-        if direct then
-            local ok
-            if state.tries==1 then
-                ok=pcall(firesignal,target.MouseButton1Click)
-            else
-                ok=pcall(firesignal,target.Activated,toggleInput,1)
-            end
-            if not ok then
-                visibleOnly=true
-                attempts[candidate.name]=nil
-                show("Open Rewards and show "..candidate.tab,GOLD)
-            end
-        else
-            local ok,sent=pcall(sendClick,point)
-            if not ok or not sent then
-                C.AutoClaimRewards=false
-                paint(false)
-                show("Button input unavailable",GOLD)
-            end
-        end
-    end
-
-    connect(switch.Activated,function(input)
-        C.AutoClaimRewards=not C.AutoClaimRewards
-        toggleInput=C.AutoClaimRewards and input or nil
-        visibleOnly=false
-        attempts={}
-        nextScan=0
-        paint(C.AutoClaimRewards)
-        show(C.AutoClaimRewards and "Checking rewards…" or caption)
-    end)
-
-    return function()
-        if not C.AutoClaimRewards then return end
-        local now=os.clock()
-        if now<nextScan then return end
-        nextScan=now+1
-        local ok,err=pcall(checkRewards,now)
-        if not ok then
-            C.AutoClaimRewards=false
-            paint(false)
-            show("Rewards paused   •   Check the console",GOLD)
-            warn("[Smith's Hub] Auto Claim Rewards:",err)
-        end
-    end
-end
-local updateRewards=setupRewards()
 
 connect(minimize.MouseButton1Click,function()
     window.Visible=false
@@ -1975,7 +1707,6 @@ connect(RS.Heartbeat,function()
         stopDelivery("Delivery stopped. Check the console for details.",GOLD)
         warn("[Smith's Hub] Christmas event:",err)
     end
-    updateRewards()
 end)
 
 -- =========================================
@@ -2049,7 +1780,6 @@ end)
 local function unload(fromGui)
     if not alive then return end
     alive=false
-    C.AutoClaimRewards=false
 
     stopDelivery()
     restoreVehicle()
